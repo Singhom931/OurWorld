@@ -259,6 +259,11 @@ def _other_member(user_id: str) -> str | None:
     return next((member for member in sorted(ALLOWED_USERS) if member != user_id), None)
 
 
+def member_ids() -> list[str]:
+    """Return the invited Telegram member IDs in a stable order."""
+    return sorted(ALLOWED_USERS)
+
+
 def _challenge_buttons(challenge_id: str) -> dict[str, Any]:
     return {"inline_keyboard": [
         [{"text": "Accept", "callback_data": f"ow:accept:{challenge_id}"},
