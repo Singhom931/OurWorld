@@ -485,28 +485,7 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 challenge["status"] = "active"
                 answer = "Ready for your media. Send a photo, video, voice note, audio file, or document in this chat."
         elif action in {"approve", "revise"}:
-            submission = next((s for s in challenge.get("submissions", []) if s.get("id") == submission_id), None)
-            expected_reviewer = str(challenge.get("reviewers", {}).get(submission.get("user_id")) if submission else challenge.get("reviewer_id", ""))
-            if actor != expected_reviewer:
-                answer = "Only the designated reviewer can review this submission."
-            elif not submission or submission.get("status") != "awaiting_review":
-                answer = "That submission is no longer awaiting review."
-            elif action == "approve":
-                submission["status"] = "approved"
-                submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
-                _ledger(state, submission["user_id"], int(challenge["reward"]), f"Completed {challenge['title']}")
-                if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
-                    accounted = set(challenge.get("declined", []))
-                    accounted.update(s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved")
-                    challenge["status"] = "completed" if all(t in accounted for t in challenge["targets"]) else "active"
-                else:
-                    challenge["status"] = "completed"
-                notification = (submission["user_id"], f"Your submission for “{challenge['title']}” was approved. +{challenge['reward']} points.")
-                answer = f"Approved. {challenge['reward']} points awarded."
-            else:
-                submission["status"] = "needs_revision"
-                notification = (submission["user_id"], f"A revision was requested for “{challenge['title']}”. You can tap Submit media again to send a replacement.")
-                answer = "Revision requested. The participant can submit again."
+            answer = "Open the OurWorld Mini App to view the media and review this submission."
         else:
             answer = "Unknown action."
         await write_app_state(state_message_id, state)
@@ -653,36 +632,16 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 response = "Challenge cancelled and your point cost was refunded."
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
         return
-    if command_text == "/challenges":
-        async with STATE_LOCK:
-            _, state = await read_app_state()
-            items = [item for item in state["challenges"] if (user_id in item.get("targets", []) or user_id == item.get("creator_id")) and item.get("status") not in {"completed", "declined", "withdrawn"}]
-        if not items:
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenges. Try /systemcreate (admin) or /create."})
+    if command_text in {"/challenges", "/submissions"}:
+        if WEBAPP_URL.startswith("https://"):
+            keyboard = {"inline_keyboard": [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL}}]]}
+            await telegram_call("sendMessage", data={
+                "chat_id": chat_id,
+                "text": "Your shared challenges and submissions are in the OurWorld Mini App.",
+                "reply_markup": json.dumps(keyboard),
+            })
         else:
-            for challenge in items:
-                await telegram_call("sendMessage", data={
-                    "chat_id": chat_id,
-                    "text": (
-                        f"OurWorld · {challenge['kind'].title()} challenge\\n\\n"
-                        f"{challenge['title']} [{challenge.get('level', 'Custom')}]\\n"
-                        f"Challenge ID: {challenge['id']}\\nReward: {challenge['reward']} points\\n\\n"
-                        f"{challenge['prompt']}\\n\\n"
-                        "Tap Submit media when you're ready to send your evidence."
-                    ),
-                    "reply_markup": json.dumps(_challenge_buttons(challenge["id"])),
-                })
-        return
-    if command_text == "/submissions":
-        async with STATE_LOCK:
-            _, state = await read_app_state()
-            rows = []
-            for challenge in state.get("challenges", []):
-                for submission in challenge.get("submissions", []):
-                    if submission.get("user_id") == user_id:
-                        rows.append(f"{challenge.get('title', 'Challenge')} · {submission.get('media_type', 'media')} · {submission.get('status', 'unknown')}")
-        message_text = "Your recent submissions:\n" + ("\n".join(rows[-10:]) if rows else "No submissions yet.")
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": message_text})
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "The OurWorld Mini App URL is not configured."})
         return
     if command_text == "/points":
         async with STATE_LOCK:
@@ -795,22 +754,6 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
 
     async with STATE_LOCK:
         state_message_id, state = await read_app_state()
-        profile_setup = state.setdefault("profile_setup", {})
-        if profile_setup.get(user_id) == "gender":
-            choices = {"woman": "woman", "female": "woman", "man": "man", "male": "man",
-                       "non-binary": "non-binary", "nonbinary": "non-binary",
-                       "prefer not to say": "prefer not to say", "private": "prefer not to say"}
-            selected = text_value.strip().lower()
-            if selected in choices:
-                value = choices[selected]
-                state.setdefault("profiles", {}).setdefault(user_id, {})["gender"] = value
-                profile_setup.pop(user_id, None)
-                response = f"Gender preference saved as: {value}. Change it any time with /gender."
-            else:
-                response = "Please reply with woman, man, non-binary, or prefer not to say."
-            await write_app_state(state_message_id, state)
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
-            return
         draft = state.setdefault("drafts", {}).get(user_id)
         if not draft:
             return
