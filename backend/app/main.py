@@ -971,8 +971,10 @@ async def submit_challenge_media(
     if not content or len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Choose a file between 1 byte and 20 MB.")
     mime_type = file.content_type or "application/octet-stream"
-    if mime_type.startswith("image/"):
+    if mime_type.startswith("image/") and len(content) <= 10 * 1024 * 1024:
         method, field, media_type = "sendPhoto", "photo", "photo"
+    elif mime_type.startswith("image/"):
+        method, field, media_type = "sendDocument", "document", "photo"
     elif mime_type.startswith("video/"):
         method, field, media_type = "sendVideo", "video", "video"
     elif mime_type.startswith("audio/"):
@@ -1021,10 +1023,21 @@ async def submit_challenge_media(
             {"text": "Approve", "callback_data": f"ow:approve:{challenge_id}:{submission['id']}"},
             {"text": "Request revision", "callback_data": f"ow:revise:{challenge_id}:{submission['id']}"},
         ]]})
-        await telegram_call("copyMessage", data={
-            "chat_id": reviewer, "from_chat_id": STORAGE_CHAT_ID,
-            "message_id": stored["message_id"], "reply_markup": markup,
-        })
+        try:
+            await telegram_call("copyMessage", data={
+                "chat_id": reviewer, "from_chat_id": STORAGE_CHAT_ID,
+                "message_id": stored["message_id"], "reply_markup": markup,
+            })
+        except Exception as exc:
+            print(f"Challenge reviewer media forwarding failed: {type(exc).__name__}")
+            try:
+                await telegram_call("sendMessage", data={
+                    "chat_id": reviewer,
+                    "text": f"Submission received for “{challenge['title']}”. Review ID {submission['id']}.",
+                    "reply_markup": markup,
+                })
+            except Exception as notify_exc:
+                print(f"Challenge reviewer notification failed: {type(notify_exc).__name__}")
     return {
         "submitted": True,
         "status": submission["status"],
