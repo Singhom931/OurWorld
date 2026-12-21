@@ -612,6 +612,8 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         elif step == "description":
             if len(text_value) < 3 or len(text_value) > 400:
                 response = "Please send a description between 3 and 400 characters."
+            elif not _challenge_prompt_allowed(text_value):
+                response = "I cannot create that challenge. Remove coercion, secret recording, minors, non-consensual or dangerous elements and rewrite it."
             else:
                 draft.update({"prompt": text_value.strip(), "step": "reward"})
                 response = "Set the reward as a whole number from 10 to 500 points. Creating it costs 150% of that reward."
@@ -621,30 +623,42 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             except ValueError:
                 reward = 0
             cost = (reward * 3 + 1) // 2
-            recipient = _other_member(user_id)
             balance = int(state.get("balances", {}).get(user_id, 0))
             if reward < 10 or reward > 500:
                 response = "Reward must be a whole number between 10 and 500."
-            elif not recipient:
-                response = "The second participant is not configured yet. Add both IDs to ALLOWED_TELEGRAM_USER_IDS."
             elif balance < cost:
                 response = f"This challenge costs {cost} points (150% of {reward}). Your balance is {balance}; earn more with /systemchallenge first."
             else:
-                _prune_challenges(state)
-                _ledger(state, user_id, -cost, f"Created {draft['title']}")
-                challenge = {
-                    "id": uuid4().hex[:10], "kind": "user", "title": draft["title"],
-                    "category": "user_created", "level": "Custom", "reward": reward,
-                    "cost": cost, "prompt": draft["prompt"], "creator_id": user_id,
-                    "reviewer_id": user_id, "reviewers": {recipient: user_id}, "targets": [recipient], "accepted": [],
-                    "declined": [], "submissions": [], "status": "pending",
-                    "refunded": False, "created_at": datetime.now(timezone.utc).isoformat(),
-                }
-                state["challenges"].append(challenge)
-                state["drafts"].pop(user_id, None)
-                response = "Challenge " + challenge["id"] + f" created. {cost} points were spent (150% of the {reward}-point reward)."
-                await write_app_state(state_message_id, state)
-                created = challenge
+                draft.update({"reward": reward, "step": "confirm"})
+                response = "Final check: confirm everyone involved is an adult, freely consenting, and aware of any recording or sharing. No coercion, secret recording, public exposure or dangerous/illegal activity. Reply YES to create it, or /cancel."
+        elif step == "confirm":
+            if text_value.strip().lower() not in {"yes", "yes, i confirm", "i confirm"}:
+                response = "Please reply YES to confirm the consent and safety conditions, or /cancel to stop."
+            else:
+                recipient = _other_member(user_id)
+                reward = int(draft["reward"])
+                cost = (reward * 3 + 1) // 2
+                balance = int(state.get("balances", {}).get(user_id, 0))
+                if not recipient:
+                    response = "The second participant is not configured yet. Add both IDs to ALLOWED_TELEGRAM_USER_IDS."
+                elif balance < cost:
+                    response = f"Your balance changed; this challenge costs {cost} points but your balance is {balance}. Earn more first."
+                else:
+                    _prune_challenges(state)
+                    _ledger(state, user_id, -cost, "Created custom challenge")
+                    challenge = {
+                        "id": uuid4().hex[:10], "kind": "user", "title": draft["title"],
+                        "category": "user_created", "level": "Custom", "reward": reward,
+                        "cost": cost, "prompt": draft["prompt"], "creator_id": user_id,
+                        "reviewer_id": user_id, "reviewers": {recipient: user_id}, "targets": [recipient], "accepted": [],
+                        "declined": [], "submissions": [], "status": "pending",
+                        "refunded": False, "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    state["challenges"].append(challenge)
+                    state["drafts"].pop(user_id, None)
+                    response = "Challenge " + challenge["id"] + f" created. {cost} points were spent (150% of the {reward}-point reward)."
+                    await write_app_state(state_message_id, state)
+                    created = challenge
         else:
             state["drafts"].pop(user_id, None)
             response = "Draft reset. Use /create to start again."
