@@ -83,17 +83,18 @@ export default function App() {
     let cancelled = false;
     const created: string[] = [];
     const jobs = gallery.flatMap((item) => item.submissions.flatMap((submission) =>
-      submission.media.map(async (media) => {
+      submission.media.map((media) => {
         const key = mediaKey(item.id, submission.id, media.index);
-        const response = await fetch(
-          API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index,
-          { headers: { "X-Telegram-Init-Data": initData } },
-        );
-        if (!response.ok) return [key, ""] as const;
-        const url = URL.createObjectURL(await response.blob());
-        created.push(url);
-        return [key, url] as const;
-      }).catch(() => [mediaKey(item.id, submission.id, media.index), ""] as const)
+        const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index;
+        return fetch(url, { headers: { "X-Telegram-Init-Data": initData } })
+          .then(async (response) => {
+            if (!response.ok) return [key, ""] as const;
+            const objectUrl = URL.createObjectURL(await response.blob());
+            created.push(objectUrl);
+            return [key, objectUrl] as const;
+          })
+          .catch(() => [key, ""] as const);
+      })
     ));
     Promise.all(jobs).then((entries) => {
       if (!cancelled) setMediaUrls(Object.fromEntries(entries.filter((entry) => entry[1])));
