@@ -1,7 +1,9 @@
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+import random
 import secrets
 from datetime import datetime, timezone
 from typing import Any
@@ -69,7 +71,7 @@ async def configure_telegram_webhook() -> None:
             data={
                 "url": webhook_url,
                 "secret_token": WEBHOOK_SECRET,
-                "allowed_updates": json.dumps(["message", "edited_message"]),
+                "allowed_updates": json.dumps(["message", "edited_message", "callback_query"]),
                 "drop_pending_updates": "false",
             },
         )
@@ -117,39 +119,58 @@ def validate_init_data(init_data: str) -> dict[str, Any]:
     return user
 
 
-async def read_file_index() -> tuple[int, list[dict[str, Any]]]:
+async def read_app_state() -> tuple[int, dict[str, Any]]:
+    """Read the single pinned JSON state document shared by files and challenges."""
     if not STATE_CHAT_ID:
         raise HTTPException(status_code=503, detail="Telegram state channel is not configured.")
     chat = await telegram_call("getChat", data={"chat_id": STATE_CHAT_ID})
     pinned = chat.get("pinned_message") or {}
-    text = pinned.get("text", "")
-    if not text:
-        initial = {"schema": 1, "files": []}
+    raw = pinned.get("text", "")
+    if not raw:
+        state = {"schema": 2, "files": [], "challenges": [], "balances": {}, "ledger": [], "selected": {}}
         sent = await telegram_call("sendMessage", data={
-            "chat_id": STATE_CHAT_ID,
-            "text": json.dumps(initial, separators=(",", ":")),
+            "chat_id": STATE_CHAT_ID, "text": json.dumps(state, separators=(",", ":")),
             "disable_notification": True,
         })
         message_id = sent["message_id"]
         await telegram_call("pinChatMessage", data={
             "chat_id": STATE_CHAT_ID, "message_id": message_id, "disable_notification": True,
         })
-        return message_id, []
+        return message_id, state
     try:
-        state = json.loads(text)
-        return int(pinned["message_id"]), state.get("files", [])
+        state = json.loads(raw)
+        if not isinstance(state, dict):
+            raise ValueError("state is not an object")
+        state.setdefault("schema", 2)
+        state.setdefault("files", [])
+        state.setdefault("challenges", [])
+        state.setdefault("balances", {})
+        state.setdefault("ledger", [])
+        state.setdefault("selected", {})
+        return int(pinned["message_id"]), state
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
 
 
-async def write_file_index(message_id: int, records: list[dict[str, Any]]) -> None:
-    document = json.dumps({"schema": 1, "files": records}, separators=(",", ":"))
-    if len(document) > 4000:
-        raise HTTPException(status_code=507, detail="Telegram state index is full; archive old entries first.")
+async def write_app_state(message_id: int, state: dict[str, Any]) -> None:
+    document = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
+    if len(document) > 3900:
+        raise HTTPException(status_code=507, detail="OurWorld state is full; archive older challenge history.")
     await telegram_call("editMessageText", data={
         "chat_id": STATE_CHAT_ID, "message_id": message_id, "text": document,
         "disable_web_page_preview": True,
     })
+
+
+async def read_file_index() -> tuple[int, list[dict[str, Any]]]:
+    message_id, state = await read_app_state()
+    return message_id, state.get("files", [])
+
+
+async def write_file_index(message_id: int, records: list[dict[str, Any]]) -> None:
+    current_id, state = await read_app_state()
+    state["files"] = records
+    await write_app_state(current_id or message_id, state)
 
 
 async def require_member(init_data: str) -> dict[str, Any]:
@@ -170,6 +191,163 @@ async def world_info() -> dict[str, str]:
     }
 
 
+CHALLENGE_DECK: list[dict[str, Any]] = [
+    {"title":"Private photo reveal","category":"private_media","level":"Private","reward":25,"prompt":"Create one intimate, private photo chosen by you and send it directly to the bot as your submission. Keep identifying details out of frame if you prefer."},
+    {"title":"Voice-note temptation","category":"remote_tease","level":"Private","reward":20,"prompt":"Send a private voice note with a flirtatious message or a short fantasy you both have agreed is in-bounds."},
+    {"title":"Mirror mood","category":"private_media","level":"Private","reward":25,"prompt":"Create a private mirror photo in an outfit or look you feel confident in. You decide how revealing it is."},
+    {"title":"Two-minute video tease","category":"remote_tease","level":"Daring","reward":40,"prompt":"Record a short private, suggestive video for your partner. Keep it within your agreed media boundaries; no live or surprise recording."},
+    {"title":"Fantasy scene","category":"roleplay","level":"Daring","reward":45,"prompt":"Write or voice-record a short consensual adult roleplay scene for your partner. Agree on the theme first; either person can change or stop it."},
+    {"title":"Outfit roulette","category":"private_media","level":"Daring","reward":35,"prompt":"Let your partner choose between three outfits you have already approved. Send a private photo of the selected look."},
+    {"title":"Secret signal","category":"remote_tease","level":"Daring","reward":35,"prompt":"Invent a discreet, non-explicit signal or code phrase and use it in a message to your partner during the day. Do not involve or deceive anyone else."},
+    {"title":"Consent-first stranger interaction","category":"consensual_social","level":"Risky","reward":60,"prompt":"At a suitable adult social setting, have a brief, respectful flirtatious conversation only if the other adult clearly welcomes it. Do not misrepresent yourself, pressure anyone, record them, or turn a stranger into content."},
+    {"title":"Opt-in audience confidence","category":"consensual_social","level":"Risky","reward":70,"prompt":"If you both independently want this, attend an explicitly adult, opt-in event or use a consent-based adult community. Participate only within the venue/platform rules; no public nudity, surprise exposure, or recording others."},
+    {"title":"Private-location cinematic set","category":"private_media","level":"Risky","reward":65,"prompt":"Create a cinematic, daring photo set in a legal, private space where you have permission and complete privacy. Make it look adventurous without physical danger or exposing bystanders."},
+    {"title":"Roleplay roulette","category":"roleplay","level":"Extreme","reward":90,"prompt":"Choose a mutually approved adult roleplay premise from your yes/maybe list, then exchange a short in-character video or voice-note sequence. Either person can pause or veto any element."},
+    {"title":"Three-part private story","category":"remote_tease","level":"Extreme","reward":100,"prompt":"Build a three-part adult-themed story for your partner using text, voice and a private image you are comfortable sharing. Agree on the theme and media limits before starting."},
+]
+
+
+def member_ids() -> list[str]:
+    return sorted(ALLOWED_USERS)
+
+
+def challenge_keyboard(challenge_id: str, include_review: bool = False) -> dict[str, Any]:
+    rows = [
+        [{"text":"Accept","callback_data":f"ow:accept:{challenge_id}"},
+         {"text":"Decline","callback_data":f"ow:decline:{challenge_id}"}],
+        [{"text":"Submit photo/video","callback_data":f"ow:submit:{challenge_id}"}],
+    ]
+    if include_review:
+        rows.append([{"text":"Approve submission","callback_data":f"ow:approve:{challenge_id}"}])
+    return {"inline_keyboard": rows}
+
+
+async def send_system_challenge(requester_id: str, mode: str, chat_id: int) -> None:
+    targets = member_ids() if mode == "both" else [requester_id]
+    if len(targets) == 0 or (mode == "both" and len(targets) != 2):
+        await telegram_call("sendMessage", data={
+            "chat_id": chat_id,
+            "text": "I need exactly two ALLOWED_TELEGRAM_USER_IDS to create a shared challenge. Configure both Telegram numeric IDs in Render first.",
+        })
+        return
+    message_id, state = await read_app_state()
+    active = [x for x in state["challenges"] if x.get("status") in ("pending", "active", "awaiting_review")]
+    if len(active) >= 8:
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text":"There are already 8 active challenges. Finish or decline one first."})
+        return
+    candidates = CHALLENGE_DECK
+    if active:
+        recent_titles = {x.get("title") for x in active[-5:]}
+        fresh = [x for x in CHALLENGE_DECK if x["title"] not in recent_titles]
+        if fresh:
+            candidates = fresh
+    template = random.choice(candidates)
+    challenge = {
+        "id": uuid4().hex[:10], "title": template["title"], "category": template["category"],
+        "level": template["level"], "reward": template["reward"], "prompt": template["prompt"],
+        "targets": targets, "accepted": [], "declined": [], "submissions": [],
+        "status": "pending", "created_by": requester_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    state["challenges"] = (state["challenges"] + [challenge])[-12:]
+    await write_app_state(message_id, state)
+    for target in targets:
+        await telegram_call("sendMessage", data={
+            "chat_id": target,
+            "text": (f"✨ <b>OurWorld System Challenge</b>\n\n<b>{challenge['title']}</b> · {challenge['level']}\n"
+                     f"Category: {challenge['category'].replace('_',' ')}\nReward: {challenge['reward']} points\n\n"
+                     f"{challenge['prompt']}\n\nParticipation is optional. Declining has no penalty."),
+            "parse_mode": "HTML",
+            "reply_markup": json.dumps(challenge_keyboard(challenge["id"])),
+        })
+
+
+async def handle_challenge_callback(callback: dict[str, Any]) -> None:
+    data = callback.get("data", "")
+    actor = str((callback.get("from") or {}).get("id", ""))
+    callback_id = callback.get("id")
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "ow":
+        return
+    action, challenge_id = parts[1], parts[2]
+    message_id, state = await read_app_state()
+    challenge = next((x for x in state["challenges"] if x.get("id") == challenge_id), None)
+    if not challenge or actor not in challenge.get("targets", []):
+        await telegram_call("answerCallbackQuery", data={"callback_query_id": callback_id, "text":"Challenge not found or not assigned to you."})
+        return
+    if action == "accept":
+        if actor not in challenge["accepted"]:
+            challenge["accepted"].append(actor)
+        if challenge["status"] == "pending":
+            challenge["status"] = "active"
+        answer = "Accepted. You can submit a photo or video when ready."
+    elif action == "decline":
+        if actor not in challenge["declined"]:
+            challenge["declined"].append(actor)
+        answer = "Declined. No points are deducted."
+    elif action == "submit":
+        state.setdefault("selected", {})[actor] = challenge_id
+        answer = "Now send your photo or video directly to this bot."
+    elif action == "approve":
+        pending = next((s for s in challenge["submissions"] if s.get("status") == "awaiting_review" and s.get("user_id") != actor), None)
+        if not pending:
+            answer = "No submission from the other participant is awaiting your review."
+        else:
+            pending["status"] = "approved"
+            pending["reviewed_by"] = actor
+            pending["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            challenge["status"] = "completed"
+            balances = state.setdefault("balances", {})
+            balances[pending["user_id"]] = int(balances.get(pending["user_id"], 0)) + int(challenge["reward"])
+            state.setdefault("ledger", []).append({
+                "user_id": pending["user_id"], "delta": int(challenge["reward"]),
+                "reason": f"Completed {challenge['title']}", "at": datetime.now(timezone.utc).isoformat(),
+            })
+            state["ledger"] = state["ledger"][-30:]
+            answer = f"Approved. {challenge['reward']} points awarded."
+    else:
+        answer = "Unknown action."
+    await write_app_state(message_id, state)
+    await telegram_call("answerCallbackQuery", data={"callback_query_id": callback_id, "text":answer})
+    if action == "approve" and pending:
+        await telegram_call("sendMessage", data={"chat_id": pending["user_id"], "text":f"✅ Your submission was approved. You earned {challenge['reward']} points."})
+
+
+async def handle_incoming_media(message: dict[str, Any], user_id: str, chat_id: int) -> None:
+    media = message.get("photo", [])[-1] if message.get("photo") else message.get("video")
+    if not media:
+        return
+    message_id, state = await read_app_state()
+    challenge_id = state.get("selected", {}).get(user_id)
+    challenge = next((x for x in state["challenges"] if x.get("id") == challenge_id), None)
+    if not challenge or user_id not in challenge.get("accepted", []):
+        await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"Choose an accepted challenge and tap Submit photo/video before sending evidence."})
+        return
+    if not STORAGE_CHAT_ID:
+        await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"The OurWorld Files channel is not configured."})
+        return
+    forwarded = await telegram_call("forwardMessage", data={
+        "chat_id": STORAGE_CHAT_ID, "from_chat_id": chat_id, "message_id": message["message_id"],
+    })
+    submission = {
+        "user_id": user_id, "storage_message_id": forwarded["message_id"],
+        "file_id": media.get("file_id"), "media_type": "photo" if message.get("photo") else "video",
+        "status": "awaiting_review", "submitted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    challenge.setdefault("submissions", []).append(submission)
+    challenge["status"] = "awaiting_review"
+    state["selected"].pop(user_id, None)
+    await write_app_state(message_id, state)
+    await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"📥 Submission safely forwarded to OurWorld Files and recorded. It is awaiting the other participant's review."})
+    for reviewer in challenge["targets"]:
+        if reviewer != user_id:
+            await telegram_call("sendMessage", data={
+                "chat_id": reviewer,
+                "text": f"📩 A submission is ready for review: {challenge['title']}. Approve it to award {challenge['reward']} points.",
+                "reply_markup": json.dumps({"inline_keyboard":[[{"text":"Approve submission","callback_data":f"ow:approve:{challenge_id}"}]]}),
+            })
+
+
 @app.post("/api/v1/telegram/webhook", tags=["telegram"])
 async def telegram_webhook(
     request: Request,
@@ -178,33 +356,56 @@ async def telegram_webhook(
     if not WEBHOOK_SECRET or not secret or not secrets.compare_digest(secret, WEBHOOK_SECRET):
         raise HTTPException(status_code=403, detail="Invalid webhook secret.")
     update = await request.json()
+    callback = update.get("callback_query")
+    if callback:
+        actor = str((callback.get("from") or {}).get("id", ""))
+        if actor in ALLOWED_USERS:
+            await handle_challenge_callback(callback)
+        else:
+            await telegram_call("answerCallbackQuery", data={"callback_query_id":callback.get("id"),"text":"This account is not invited."})
+        return {"ok": True}
     message = update.get("message") or update.get("edited_message")
-    if not message or not message.get("text"):
+    if not message:
         return {"ok": True}
     sender = message.get("from") or {}
     chat_id = message.get("chat", {}).get("id")
     user_id = str(sender.get("id", ""))
-    command = message["text"].split()[0].split("@")[0].lower()
     if not ALLOWED_USERS or user_id not in ALLOWED_USERS:
-        await telegram_call("sendMessage", data={
-            "chat_id": chat_id, "text": "OurWorld is invitation-only. Your account is not linked yet.",
-        })
+        await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"OurWorld is invitation-only. Your account is not linked yet."})
         return {"ok": True}
+    if message.get("photo") or message.get("video"):
+        await handle_incoming_media(message, user_id, chat_id)
+        return {"ok": True}
+    text_value = (message.get("text") or "").strip()
+    if not text_value.startswith("/"):
+        return {"ok": True}
+    command = text_value.split()[0].split("@")[0].lower()
+    args = text_value.split()[1:]
     if command in ("/start", "/help"):
         await telegram_call("sendMessage", data={
-            "chat_id": chat_id,
-            "text": "Welcome to OurWorld. Use /desktop to open your private workspace.",
+            "chat_id":chat_id,
+            "text":("Welcome to OurWorld.\n\n/systemchallenge — create a shared system challenge\n"
+                    "/systemchallenge me — create one for yourself\n/systemchallenge both — shared challenge\n"
+                    "/challenges — list active challenges\n/points — view your points\n/desktop — open your workspace"),
         })
+    elif command == "/systemchallenge":
+        mode = "me" if args and args[0].lower() == "me" else "both"
+        await send_system_challenge(user_id, mode, chat_id)
+    elif command == "/challenges":
+        _, state = await read_app_state()
+        active = [x for x in state["challenges"] if user_id in x.get("targets", []) and x.get("status") != "completed"]
+        lines = [f"• {x['title']} — {x['level']} — {x['status']} — {x['reward']} pts" for x in active]
+        await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"Your active challenges:\n" + ("\n".join(lines) if lines else "None right now.")})
+    elif command == "/points":
+        _, state = await read_app_state()
+        score = int(state.get("balances", {}).get(user_id, 0))
+        await telegram_call("sendMessage", data={"chat_id":chat_id,"text":f"Your OurWorld balance: {score} points."})
     elif command == "/desktop":
         if not WEBAPP_URL.startswith("https://"):
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "The Mini App URL is not configured yet."})
+            await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"The Mini App URL is not configured yet."})
         else:
-            keyboard = {"inline_keyboard": [[{
-                "text": "Open OurWorld", "web_app": {"url": WEBAPP_URL},
-            }]]}
-            await telegram_call("sendMessage", data={
-                "chat_id": chat_id, "text": "Open your private desktop:", "reply_markup": json.dumps(keyboard),
-            })
+            keyboard = {"inline_keyboard":[[{"text":"Open OurWorld","web_app":{"url":WEBAPP_URL}}]]}
+            await telegram_call("sendMessage", data={"chat_id":chat_id,"text":"Open your private desktop:","reply_markup":json.dumps(keyboard)})
     return {"ok": True}
 
 
