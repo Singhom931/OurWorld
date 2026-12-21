@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("TELEGRAM_WEBAPP_URL", "")
@@ -229,3 +229,27 @@ async def soft_delete_file(
         raise HTTPException(status_code=404, detail="File not found.")
     await write_file_index(message_id, records)
     return {"deleted": True}
+
+
+@app.get("/api/v1/files/{file_id}/download", tags=["files"])
+async def download_file(
+    file_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> Response:
+    await require_member(init_data)
+    _, records = await read_file_index()
+    record = next((item for item in records if item.get("id") == file_id and not item.get("deleted")), None)
+    if not record or not record.get("file_id"):
+        raise HTTPException(status_code=404, detail="File not found.")
+    file_info = await telegram_call("getFile", data={"file_id": record["file_id"]})
+    file_path = file_info.get("file_path")
+    if not file_path:
+        raise HTTPException(status_code=502, detail="Telegram did not return a file path.")
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}")
+    response.raise_for_status()
+    return Response(
+        content=response.content,
+        media_type=record.get("mime_type") or "application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{record["name"]}"'},
+    )
