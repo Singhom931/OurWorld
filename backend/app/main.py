@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -370,9 +370,12 @@ def member_ids() -> list[str]:
 
 
 def _challenge_buttons(challenge_id: str) -> dict[str, Any]:
-    return {"inline_keyboard": [[
-        {"text": "Submit media", "callback_data": f"ow:submit:{challenge_id}"}
-    ]]}
+    if WEBAPP_URL.startswith("https://"):
+        url = f"{WEBAPP_URL.rstrip('/')}/?challenge_id={challenge_id}"
+        button = {"text": "Submit media", "web_app": {"url": url}}
+    else:
+        button = {"text": "Submit media", "callback_data": f"ow:submit:{challenge_id}"}
+    return {"inline_keyboard": [[button]]}
 
 
 async def _send_challenge(challenge: dict[str, Any]) -> None:
@@ -933,6 +936,100 @@ async def telegram_webhook(
     if text_value:
         await _handle_text_message(message, user_id, chat_id, text_value)
     return {"ok": True}
+
+
+@app.get("/api/v1/challenges/{challenge_id}", tags=["challenges"])
+async def get_challenge_for_submission(
+    challenge_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    user_id = str(user["id"])
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge or user_id not in challenge.get("targets", []):
+            raise HTTPException(status_code=404, detail="Challenge not found for this account.")
+        if challenge.get("status") in {"completed", "declined", "withdrawn"}:
+            raise HTTPException(status_code=409, detail="This challenge is already closed.")
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+            raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
+        return {key: challenge.get(key) for key in ("id", "title", "prompt", "reward", "level", "status")}
+
+
+@app.post("/api/v1/challenges/{challenge_id}/submit", tags=["challenges"])
+async def submit_challenge_media(
+    challenge_id: str,
+    file: UploadFile = File(...),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    user_id = str(user["id"])
+    if not STORAGE_CHAT_ID:
+        raise HTTPException(status_code=503, detail="OurWorld Files is not configured.")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Choose a file between 1 byte and 20 MB.")
+    mime_type = file.content_type or "application/octet-stream"
+    if mime_type.startswith("image/"):
+        method, field, media_type = "sendPhoto", "photo", "photo"
+    elif mime_type.startswith("video/"):
+        method, field, media_type = "sendVideo", "video", "video"
+    elif mime_type.startswith("audio/"):
+        method, field, media_type = "sendAudio", "audio", "audio"
+    else:
+        method, field, media_type = "sendDocument", "document", "document"
+    filename = (file.filename or "challenge-upload").replace("\\\\", "_").replace("/", "_")[:180]
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge or user_id not in challenge.get("targets", []):
+            raise HTTPException(status_code=404, detail="Challenge not found for this account.")
+        if challenge.get("status") in {"completed", "declined", "withdrawn"}:
+            raise HTTPException(status_code=409, detail="This challenge is already closed.")
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+            raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
+        stored = await telegram_call(method, data={
+            "chat_id": STORAGE_CHAT_ID,
+            "caption": f"OurWorld challenge · {challenge['title']} · {user_id}",
+        }, files={field: (filename, content, mime_type)})
+        submission = {
+            "id": uuid4().hex[:8], "user_id": user_id,
+            "storage_message_id": stored["message_id"],
+            "media_type": media_type, "filename": filename,
+            "status": "awaiting_review",
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        challenge.setdefault("submissions", []).append(submission)
+        challenge["submissions"] = challenge["submissions"][-3:]
+        reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
+        if reviewer == user_id:
+            submission["status"] = "approved"
+            submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            _ledger(state, user_id, int(challenge["reward"]), f"Completed {challenge['title']}")
+            if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
+                accounted = set(challenge.get("declined", []))
+                accounted.update(s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved")
+                challenge["status"] = "completed" if all(t in accounted for t in challenge["targets"]) else "active"
+            else:
+                challenge["status"] = "completed"
+        else:
+            challenge["status"] = "awaiting_review"
+        await write_app_state(state_message_id, state)
+    if reviewer and reviewer != user_id:
+        markup = json.dumps({"inline_keyboard": [[
+            {"text": "Approve", "callback_data": f"ow:approve:{challenge_id}:{submission['id']}"},
+            {"text": "Request revision", "callback_data": f"ow:revise:{challenge_id}:{submission['id']}"},
+        ]]})
+        await telegram_call("copyMessage", data={
+            "chat_id": reviewer, "from_chat_id": STORAGE_CHAT_ID,
+            "message_id": stored["message_id"], "reply_markup": markup,
+        })
+    return {
+        "submitted": True,
+        "status": submission["status"],
+        "message": "Submission saved. Points awarded." if submission["status"] == "approved" else "Submission sent to your partner for review.",
+    }
 
 
 @app.post("/api/v1/files", tags=["files"])
