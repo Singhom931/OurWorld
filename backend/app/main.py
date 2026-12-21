@@ -555,11 +555,13 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
         await telegram_call("deleteMessage", data={"chat_id": chat_id, "message_id": message["message_id"]})
     except Exception as exc:
         print(f"Challenge chat cleanup failed: {type(exc).__name__}")
-    await telegram_call("sendMessage", data={
+    confirmation = {
         "chat_id": chat_id,
         "text": "Your media is saved in the OurWorld gallery. " + ("Your challenge is complete and points were awarded." if self_review else "Your partner has been notified to review it."),
-        "reply_markup": json.dumps(_webapp_button("Open gallery", WEBAPP_URL)) if WEBAPP_URL.startswith("https://") else None,
-    })
+    }
+    if WEBAPP_URL.startswith("https://"):
+        confirmation["reply_markup"] = json.dumps(_webapp_button("Open gallery", WEBAPP_URL))
+    await telegram_call("sendMessage", data=confirmation)
     if reviewer and reviewer != user_id and not self_review:
         try:
             await _notify_reviewer(challenge, submission, reviewer)
@@ -932,7 +934,7 @@ async def get_gallery_media(
     async with httpx.AsyncClient(timeout=60) as client:
         response = await client.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}")
     response.raise_for_status()
-    content_type = {
+    content_type = item.get("mime_type") or {
         "photo": "image/jpeg", "video": "video/mp4", "voice": "audio/ogg",
         "audio": "audio/mpeg", "video_note": "video/mp4",
     }.get(media_type, "application/octet-stream")
@@ -1066,7 +1068,7 @@ async def submit_challenge_media(
                 raise HTTPException(status_code=502, detail="Telegram did not return a media file identifier.")
             stored_messages.append({
                 "message_id": stored["message_id"], "file_id": file_id,
-                "media_type": media_type, "filename": filename,
+                "media_type": media_type, "filename": filename, "mime_type": mime_type,
             })
         submission = {
             "id": uuid4().hex[:8], "user_id": user_id,
