@@ -222,6 +222,19 @@ CHALLENGE_DECK: list[dict[str, Any]] = [
 ]
 
 
+UNSAFE_CHALLENGE_PHRASES = (
+    "without consent", "non consensual", "non-consensual", "secretly record",
+    "hidden camera", "force them", "blackmail", "coerce", "drug them",
+    "underage", "minor", "schoolgirl", "schoolboy", "revenge porn",
+    "public nudity", "expose strangers", "record without permission",
+)
+
+
+def _challenge_prompt_allowed(prompt: str) -> bool:
+    normalized = " ".join(prompt.lower().replace("-", " ").split())
+    return not any(" ".join(term.replace("-", " ").split()) in normalized for term in UNSAFE_CHALLENGE_PHRASES)
+
+
 def _ledger(state: dict[str, Any], user_id: str, delta: int, reason: str) -> None:
     balances = state.setdefault("balances", {})
     balances[user_id] = int(balances.get(user_id, 0)) + delta
