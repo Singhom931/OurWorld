@@ -146,3 +146,72 @@ def test_submission_history_command_lists_own_items(monkeypatch):
 
     assert "Voice dare" in sent[0]["text"]
     assert "awaiting_review" in sent[0]["text"]
+
+
+def test_member_ids_returns_stable_invited_members(monkeypatch):
+    monkeypatch.setattr(main, "ALLOWED_USERS", {"202", "101"})
+    assert main.member_ids() == ["101", "202"]
+    assert main._other_member("101") == "202"
+
+
+def test_system_challenge_reply_button_creates_shared_challenge(monkeypatch):
+    state = {
+        "schema": 2, "files": [], "challenges": [], "balances": {},
+        "ledger": [], "selected": {}, "drafts": {},
+    }
+    sent = []
+    delivered = []
+    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
+
+    async def read_state():
+        return 1, state
+
+    async def write_state(message_id, new_state):
+        return None
+
+    async def telegram_call(method, *, data=None, **kwargs):
+        sent.append((method, data))
+        return {}
+
+    async def send_challenge(challenge):
+        delivered.append(challenge)
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "write_app_state", write_state)
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
+    monkeypatch.setattr(main, "_send_challenge", send_challenge)
+
+    asyncio.run(main._handle_text_message({}, "101", 101, "🎲 System challenge"))
+
+    assert len(state["challenges"]) == 1
+    assert state["challenges"][0]["targets"] == ["101", "202"]
+    assert delivered[0]["id"] == state["challenges"][0]["id"]
+    assert any(method == "sendMessage" for method, _ in sent)
+
+
+def test_personal_system_challenge_command_works(monkeypatch):
+    state = {
+        "schema": 2, "files": [], "challenges": [], "balances": {},
+        "ledger": [], "selected": {}, "drafts": {},
+    }
+    delivered = []
+    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
+
+    async def read_state():
+        return 1, state
+
+    async def write_state(message_id, new_state):
+        return None
+
+    async def send_challenge(challenge):
+        delivered.append(challenge)
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "write_app_state", write_state)
+    monkeypatch.setattr(main, "_send_challenge", send_challenge)
+
+    asyncio.run(main._handle_text_message({}, "101", 101, "/systemchallenge me"))
+
+    assert len(delivered) == 1
+    assert delivered[0]["targets"] == ["101"]
+    assert delivered[0]["reviewers"]["101"] == "101"
