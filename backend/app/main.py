@@ -249,7 +249,7 @@ async def send_system_challenge(requester_id: str, mode: str, chat_id: int) -> N
         "status": "pending", "created_by": requester_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    state["challenges"] = (state["challenges"] + [challenge])[-12:]
+    state["challenges"] = (state["challenges"] + [challenge])[-5:]
     await write_app_state(message_id, state)
     for target in targets:
         await telegram_call("sendMessage", data={
@@ -303,7 +303,7 @@ async def handle_challenge_callback(callback: dict[str, Any]) -> None:
                 "user_id": pending["user_id"], "delta": int(challenge["reward"]),
                 "reason": f"Completed {challenge['title']}", "at": datetime.now(timezone.utc).isoformat(),
             })
-            state["ledger"] = state["ledger"][-30:]
+            state["ledger"] = state["ledger"][-10:]
             answer = f"Approved. {challenge['reward']} points awarded."
     else:
         answer = "Unknown action."
@@ -334,7 +334,7 @@ async def handle_incoming_media(message: dict[str, Any], user_id: str, chat_id: 
         "file_id": media.get("file_id"), "media_type": "photo" if message.get("photo") else "video",
         "status": "awaiting_review", "submitted_at": datetime.now(timezone.utc).isoformat(),
     }
-    challenge.setdefault("submissions", []).append(submission)
+    challenge.setdefault("submissions", []).append(submission)\n    challenge["submissions"] = challenge["submissions"][-4:]
     challenge["status"] = "awaiting_review"
     state["selected"].pop(user_id, None)
     await write_app_state(message_id, state)
