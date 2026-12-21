@@ -128,7 +128,7 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
     pinned = chat.get("pinned_message") or {}
     raw = pinned.get("text", "")
     if not raw:
-        state = {"schema": 2, "files": [], "challenges": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {}}
+        state = {"schema": 2, "files": [], "challenges": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {}, "media_notice": {}}
         sent = await telegram_call("sendMessage", data={
             "chat_id": STATE_CHAT_ID, "text": json.dumps(state, separators=(",", ":")),
             "disable_notification": True,
@@ -149,6 +149,7 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         state.setdefault("ledger", [])
         state.setdefault("selected", {})
         state.setdefault("drafts", {})
+        state.setdefault("media_notice", {})
         return int(pinned["message_id"]), state
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
