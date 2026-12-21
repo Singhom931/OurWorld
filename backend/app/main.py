@@ -509,17 +509,17 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
     command_text = text_value.split()[0].split("@")[0].lower() if text_value.startswith("/") else ""
     args = text_value.split()[1:] if command_text else []
     if command_text in {"/start", "/help"}:
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text":
-            "Welcome to OurWorld.\n\n"
-            "/systemchallenge — shared random challenge\n"
-            "/systemchallenge me — personal challenge\n"
-            "/create — create a challenge for your partner (costs 150% of its reward)\n"
-            "/challenges — list active challenges\n/submissions — view your recent submissions\n"
-            "/points — see balance and recent transactions\n"
-            "/withdraw ID — withdraw from a challenge\n/cancelchallenge ID — cancel your custom challenge\n"
-            "/cancel — cancel the current creation draft\n"
-            "/desktop — open the optional Mini App\n\n"
-            "All challenges are optional. No penalties for declining or withdrawing."
+        await telegram_call("sendMessage", data={
+            "chat_id": chat_id,
+            "text": "Welcome to OurWorld. Choose an action below or use /help for commands.\n\nAll challenges are optional. No penalties for declining or withdrawing.",
+            "reply_markup": json.dumps({
+                "keyboard": [
+                    [{"text": "🎲 System challenge"}, {"text": "✨ Create challenge"}],
+                    [{"text": "📋 My challenges"}, {"text": "📩 My submissions"}],
+                    [{"text": "🏆 Points"}, {"text": "🖥 Open desktop"}],
+                ],
+                "resize_keyboard": True, "is_persistent": True,
+            }),
         })
         return
     if command_text == "/desktop":
