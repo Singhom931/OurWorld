@@ -128,7 +128,7 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
     pinned = chat.get("pinned_message") or {}
     raw = pinned.get("text", "")
     if not raw:
-        state = {"schema": 2, "files": [], "challenges": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {}, "media_notice": {}}
+        state = {"schema": 2, "files": [], "challenges": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {}, "media_notice": {}, "profiles": {}, "profile_setup": {}}
         sent = await telegram_call("sendMessage", data={
             "chat_id": STATE_CHAT_ID, "text": json.dumps(state, separators=(",", ":")),
             "disable_notification": True,
@@ -150,6 +150,8 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         state.setdefault("selected", {})
         state.setdefault("drafts", {})
         state.setdefault("media_notice", {})
+        state.setdefault("profiles", {})
+        state.setdefault("profile_setup", {})
         return int(pinned["message_id"]), state
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
@@ -580,6 +582,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         "📩 My submissions": "/submissions",
         "🏆 Points": "/points",
         "🖥 Open desktop": "/desktop",
+        "⚧ Set gender": "/gender",
     }
     text_value = menu_commands.get(text_value, text_value)
     command_text = text_value.split()[0].split("@")[0].lower() if text_value.startswith("/") else ""
@@ -593,10 +596,34 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                     [{"text": "🎲 System challenge"}, {"text": "✨ Create challenge"}],
                     [{"text": "📋 My challenges"}, {"text": "📩 My submissions"}],
                     [{"text": "🏆 Points"}, {"text": "🖥 Open desktop"}],
+                    [{"text": "⚧ Set gender"}],
                 ],
                 "resize_keyboard": True, "is_persistent": True,
             }),
         })
+        return
+    if command_text == "/gender":
+        choices = {"woman": "woman", "female": "woman", "man": "man", "male": "man",
+                   "non-binary": "non-binary", "nonbinary": "non-binary",
+                   "prefer not to say": "prefer not to say", "private": "prefer not to say"}
+        if args:
+            selected = " ".join(args).lower()
+            if selected not in choices:
+                await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Choose: /gender woman, /gender man, /gender non-binary, or /gender private."})
+                return
+            value = choices[selected]
+            async with STATE_LOCK:
+                message_id, state = await read_app_state()
+                state.setdefault("profiles", {}).setdefault(user_id, {})["gender"] = value
+                state.setdefault("profile_setup", {}).pop(user_id, None)
+                await write_app_state(message_id, state)
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": f"Your gender preference is saved as: {value}. Change it any time with /gender. This is optional and is used only to tailor relevant challenge wording."})
+            return
+        async with STATE_LOCK:
+            message_id, state = await read_app_state()
+            state.setdefault("profile_setup", {})[user_id] = "gender"
+            await write_app_state(message_id, state)
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Optional profile setting: how should OurWorld tailor gender-specific challenge wording? Reply with one option: woman, man, non-binary, or prefer not to say. You can change this any time with /gender woman, /gender man, /gender non-binary, or /gender private. This does not determine anatomy or require any challenge."})
         return
     if command_text == "/desktop":
         if WEBAPP_URL.startswith("https://"):
@@ -695,6 +722,22 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
 
     async with STATE_LOCK:
         state_message_id, state = await read_app_state()
+        profile_setup = state.setdefault("profile_setup", {})
+        if profile_setup.get(user_id) == "gender":
+            choices = {"woman": "woman", "female": "woman", "man": "man", "male": "man",
+                       "non-binary": "non-binary", "nonbinary": "non-binary",
+                       "prefer not to say": "prefer not to say", "private": "prefer not to say"}
+            selected = text_value.strip().lower()
+            if selected in choices:
+                value = choices[selected]
+                state.setdefault("profiles", {}).setdefault(user_id, {})["gender"] = value
+                profile_setup.pop(user_id, None)
+                response = f"Gender preference saved as: {value}. Change it any time with /gender."
+            else:
+                response = "Please reply with woman, man, non-binary, or prefer not to say."
+            await write_app_state(state_message_id, state)
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
+            return
         draft = state.setdefault("drafts", {}).get(user_id)
         if not draft:
             return
