@@ -17,8 +17,8 @@ jobs:
     env:
       APP_ENV: test
       APP_SECRET_KEY: ci-only-not-a-real-secret
-      DATABASE_URL: postgresql+psycopg://ourworld:ci-only-password@127.0.0.1:5432/ourworld_test
       CORS_ORIGINS: http://localhost:5173
+      PYTHONPATH: ${{ github.workspace }}/backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
