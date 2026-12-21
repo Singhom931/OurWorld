@@ -443,31 +443,8 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
         challenge = next((item for item in state["challenges"] if item.get("id") == challenge_id), None)
         if not challenge or actor not in challenge.get("targets", []) and actor != challenge.get("creator_id"):
             answer = "Challenge not found or not assigned to you."
-        elif action == "accept":
-            if actor not in challenge["targets"] or actor in challenge.get("declined", []):
-                answer = "This challenge is no longer available to you."
-            elif actor not in challenge["accepted"]:
-                challenge["accepted"].append(actor)
-                challenge["status"] = "active"
-                answer = "Accepted. Submit when you're ready."
-            else:
-                answer = "You already accepted this challenge."
-        elif action == "decline":
-            if actor not in challenge["targets"]:
-                answer = "Only the recipient can decline."
-            elif any(s.get("user_id") == actor for s in challenge.get("submissions", [])):
-                answer = "A submitted challenge cannot be declined; use Withdraw if you need to stop."
-            else:
-                if actor not in challenge["declined"]:
-                    challenge["declined"].append(actor)
-                await _refund_creator(state, challenge)
-                if len(challenge["declined"]) == len(challenge["targets"]):
-                    challenge["status"] = "declined"
-                elif challenge.get("kind") == "system":
-                    approved_users = {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"}
-                    if all(t in set(challenge["declined"]) | approved_users for t in challenge["targets"]):
-                        challenge["status"] = "completed"
-                answer = "Declined. No points were taken from you."
+        elif action in {"accept", "decline", "withdraw"}:
+            answer = "Accept, decline, and withdraw have been removed. Use Submit media when you're ready."
         elif action == "submit":
             if actor not in challenge.get("targets", []):
                 answer = "Only the assigned participant can submit media."
@@ -479,23 +456,6 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 state.setdefault("selected", {})[actor] = challenge_id
                 challenge["status"] = "active"
                 answer = "Ready for your media. Send a photo, video, voice note, audio file, or document in this chat."
-        elif action == "withdraw":
-            if actor not in challenge.get("targets", []):
-                answer = "Only a recipient can withdraw."
-            elif any(s.get("user_id") == actor and s.get("status") == "approved" for s in challenge.get("submissions", [])):
-                answer = "This challenge is already completed."
-            else:
-                challenge["declined"] = list(set(challenge.get("declined", []) + [actor]))
-                for item in challenge.get("submissions", []):
-                    if item.get("user_id") == actor and item.get("status") in {"awaiting_review", "needs_revision"}:
-                        item["status"] = "withdrawn"
-                state.setdefault("selected", {}).pop(actor, None)
-                await _refund_creator(state, challenge)
-                if challenge.get("kind") == "user" or all(x in set(challenge["declined"]) | {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"} for x in challenge["targets"]):
-                    challenge["status"] = "withdrawn" if challenge.get("kind") == "user" else "completed"
-                else:
-                    challenge["status"] = "active"
-                answer = "Withdrawn. No penalty; any challenge cost was refunded."
         elif action in {"approve", "revise"}:
             submission = next((s for s in challenge.get("submissions", []) if s.get("id") == submission_id), None)
             expected_reviewer = str(challenge.get("reviewers", {}).get(submission.get("user_id")) if submission else challenge.get("reviewer_id", ""))
