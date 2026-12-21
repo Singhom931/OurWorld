@@ -356,7 +356,7 @@ def _prune_challenges(state: dict[str, Any]) -> None:
     while len(challenges) >= 5:
         old_index = next((i for i, item in enumerate(challenges) if item.get("status") in terminal), None)
         if old_index is None:
-            raise HTTPException(status_code=409, detail="Challenge history is full. Finish or withdraw an active challenge first.")
+            raise HTTPException(status_code=409, detail="Challenge history is full. Complete an active challenge first.")
         challenges.pop(old_index)
 
 
@@ -370,12 +370,9 @@ def member_ids() -> list[str]:
 
 
 def _challenge_buttons(challenge_id: str) -> dict[str, Any]:
-    return {"inline_keyboard": [
-        [{"text": "Accept", "callback_data": f"ow:accept:{challenge_id}"},
-         {"text": "Decline", "callback_data": f"ow:decline:{challenge_id}"}],
-        [{"text": "Submit media", "callback_data": f"ow:submit:{challenge_id}"}],
-        [{"text": "Withdraw", "callback_data": f"ow:withdraw:{challenge_id}"}],
-    ]}
+    return {"inline_keyboard": [[
+        {"text": "Submit media", "callback_data": f"ow:submit:{challenge_id}"}
+    ]]}
 
 
 async def _send_challenge(challenge: dict[str, Any]) -> None:
@@ -385,9 +382,7 @@ async def _send_challenge(challenge: dict[str, Any]) -> None:
             f"{challenge['title']} [{challenge['level']}]\n"
             f"Challenge ID: {challenge['id']}\nReward: {challenge['reward']} points\n\n"
             f"{challenge['prompt']}\n\n"
-            "Optional: accept or decline freely. Declining or withdrawing has no penalty.\n\n"
-            "Media privacy: bot submissions are copied to private Telegram cloud chats/channels, which are not end-to-end encrypted. "
-            "Do not submit anything you would not trust Telegram to store."
+            "When you're ready, tap Submit media and send your photo, video, or audio."
         )
         await telegram_call("sendMessage", data={
             "chat_id": target, "text": text,
@@ -474,13 +469,16 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                         challenge["status"] = "completed"
                 answer = "Declined. No points were taken from you."
         elif action == "submit":
-            if actor not in challenge.get("accepted", []) or actor in challenge.get("declined", []):
-                answer = "Accept the challenge first."
+            if actor not in challenge.get("targets", []):
+                answer = "Only the assigned participant can submit media."
             elif challenge.get("status") in {"completed", "declined", "withdrawn"}:
                 answer = "This challenge is already closed."
+            elif any(s.get("user_id") == actor and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+                answer = "Your submission is already waiting for review."
             else:
                 state.setdefault("selected", {})[actor] = challenge_id
-                answer = "Now send a photo, video, voice note or audio file here."
+                challenge["status"] = "active"
+                answer = "Ready for your media. Send a photo, video, voice note, audio file, or document in this chat."
         elif action == "withdraw":
             if actor not in challenge.get("targets", []):
                 answer = "Only a recipient can withdraw."
@@ -519,8 +517,8 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 answer = f"Approved. {challenge['reward']} points awarded."
             else:
                 submission["status"] = "needs_revision"
-                notification = (submission["user_id"], f"A revision was requested for “{challenge['title']}”. You can tap Submit media again or withdraw without penalty.")
-                answer = "Revision requested. The participant can submit again or withdraw."
+                notification = (submission["user_id"], f"A revision was requested for “{challenge['title']}”. You can tap Submit media again to send a replacement.")
+                answer = "Revision requested. The participant can submit again."
         else:
             answer = "Unknown action."
         await write_app_state(state_message_id, state)
@@ -547,8 +545,13 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
         state_message_id, state = await read_app_state()
         challenge_id = state.get("selected", {}).get(user_id)
         challenge = next((item for item in state["challenges"] if item.get("id") == challenge_id), None)
-        if not challenge or user_id not in challenge.get("accepted", []) or user_id in challenge.get("declined", []):
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Accept a challenge and tap Submit media before sending evidence."})
+        if not challenge or user_id not in challenge.get("targets", []) or challenge.get("status") in {"completed", "declined", "withdrawn"}:
+            state.setdefault("selected", {}).pop(user_id, None)
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenge is selected. Open your challenge and tap Submit media first."})
+            return
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+            state.setdefault("selected", {}).pop(user_id, None)
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Your previous submission is still waiting for review."})
             return
         if not STORAGE_CHAT_ID:
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "OurWorld Files is not configured."})
@@ -621,7 +624,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
     if command_text in {"/start", "/help"}:
         await telegram_call("sendMessage", data={
             "chat_id": chat_id,
-            "text": "Welcome to OurWorld. Choose an action below or use /help for commands.\n\nAll challenges are optional. No penalties for declining or withdrawing.",
+            "text": "Welcome to OurWorld. Choose an action below or use /help for commands.",
             "reply_markup": json.dumps({
                 "keyboard": [
                     [{"text": "✨ Create challenge"}],
@@ -707,27 +710,6 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 response = "Challenge cancelled and your point cost was refunded."
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
         return
-    if command_text == "/withdraw" and args:
-        challenge_id = args[0]
-        async with STATE_LOCK:
-            state_message_id, state = await read_app_state()
-            challenge = next((item for item in state["challenges"] if item.get("id") == challenge_id), None)
-            if not challenge or user_id not in challenge.get("targets", []) or challenge.get("status") == "completed":
-                response = "Challenge not found or cannot be withdrawn."
-            else:
-                challenge["declined"] = list(set(challenge.get("declined", []) + [user_id]))
-                for item in challenge.get("submissions", []):
-                    if item.get("user_id") == user_id and item.get("status") in {"awaiting_review", "needs_revision"}:
-                        item["status"] = "withdrawn"
-                state.setdefault("selected", {}).pop(user_id, None)
-                await _refund_creator(state, challenge)
-                approved = {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"}
-                accounted = set(challenge["declined"]) | approved
-                challenge["status"] = "withdrawn" if challenge.get("kind") == "user" else ("completed" if all(x in accounted for x in challenge["targets"]) else "active")
-                response = "Withdrawn. No penalty; the creator's challenge cost was refunded."
-                await write_app_state(state_message_id, state)
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
-        return
     if command_text == "/challenges":
         async with STATE_LOCK:
             _, state = await read_app_state()
@@ -736,7 +718,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenges. Try /systemcreate (admin) or /create."})
         else:
             lines = [f"{x['id']} · {x['title']} · {x['status']} · {x['reward']} pts" for x in items]
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Active challenges:\n" + "\n".join(lines) + "\nUse /withdraw ID if you need to stop."})
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Active challenges:\n" + "\n".join(lines)})
         return
     if command_text == "/submissions":
         async with STATE_LOCK:
