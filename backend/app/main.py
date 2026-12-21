@@ -579,7 +579,6 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
 
 async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: int, text_value: str) -> None:
     menu_commands = {
-        "📝 Create system challenge": "/systemcreate",
         "✨ Create challenge": "/create",
         "📋 My challenges": "/challenges",
         "📩 My submissions": "/submissions",
@@ -596,7 +595,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             "text": "Welcome to OurWorld. Choose an action below or use /help for commands.\n\nAll challenges are optional. No penalties for declining or withdrawing.",
             "reply_markup": json.dumps({
                 "keyboard": [
-                    [{"text": "📝 Create system challenge"}, {"text": "✨ Create challenge"}],
+                    [{"text": "✨ Create challenge"}],
                     [{"text": "📋 My challenges"}, {"text": "📩 My submissions"}],
                     [{"text": "🏆 Points"}, {"text": "🖥 Open desktop"}],
                     [{"text": "⚧ Set gender"}],
@@ -636,9 +635,9 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "The Mini App URL is not configured."})
         return
     if command_text == "/systemchallenge":
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired. Use /systemcreate to publish a challenge you wrote (admin only)."})
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired. Use the private admin command to publish a system challenge."})
         return
-    if command_text == "/systemcreate":
+    if command_text == "/owforge":
         if user_id not in SYSTEM_CHALLENGE_ADMIN_IDS:
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "You are not authorized to publish system challenges."})
             return
@@ -790,7 +789,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                         response = f"System challenge {system_created['id']} published to both participants."
             else:
                 system_drafts.pop(user_id, None)
-                response = "System challenge draft reset. Use /systemcreate to start again."
+                response = "System challenge draft reset. Use the private admin command to start again."
             await write_app_state(state_message_id, state)
     if system_draft_handled:
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
