@@ -600,13 +600,17 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             ],
             "resize_keyboard": True, "is_persistent": True,
         }
-        if WEBAPP_URL.startswith("https://"):
-            keyboard["inline_keyboard"] = [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL}}]]
         await telegram_call("sendMessage", data={
             "chat_id": chat_id,
             "text": welcome,
             "reply_markup": json.dumps(keyboard),
         })
+        if WEBAPP_URL.startswith("https://"):
+            await telegram_call("sendMessage", data={
+                "chat_id": chat_id,
+                "text": "Open the shared challenges and submissions gallery:",
+                "reply_markup": json.dumps(_webapp_button("Open shared gallery", WEBAPP_URL)),
+            })
         return
     if command_text == "/systemchallenge":
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired."})
