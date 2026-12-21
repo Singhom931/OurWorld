@@ -24,6 +24,9 @@ PUBLIC_API_URL = os.getenv("PUBLIC_API_URL", "")
 ALLOWED_USERS = {
     item.strip() for item in os.getenv("ALLOWED_TELEGRAM_USER_IDS", "").split(",") if item.strip()
 }
+SYSTEM_CHALLENGE_ADMIN_IDS = {
+    item.strip() for item in os.getenv("SYSTEM_CHALLENGE_ADMIN_IDS", "").split(",") if item.strip()
+}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_INDEX_ITEMS = 30
 TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -576,7 +579,7 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
 
 async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: int, text_value: str) -> None:
     menu_commands = {
-        "🎲 System challenge": "/systemchallenge",
+        "📝 Create system challenge": "/systemcreate",
         "✨ Create challenge": "/create",
         "📋 My challenges": "/challenges",
         "📩 My submissions": "/submissions",
@@ -593,7 +596,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             "text": "Welcome to OurWorld. Choose an action below or use /help for commands.\n\nAll challenges are optional. No penalties for declining or withdrawing.",
             "reply_markup": json.dumps({
                 "keyboard": [
-                    [{"text": "🎲 System challenge"}, {"text": "✨ Create challenge"}],
+                    [{"text": "📝 Create system challenge"}, {"text": "✨ Create challenge"}],
                     [{"text": "📋 My challenges"}, {"text": "📩 My submissions"}],
                     [{"text": "🏆 Points"}, {"text": "🖥 Open desktop"}],
                     [{"text": "⚧ Set gender"}],
@@ -633,8 +636,17 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "The Mini App URL is not configured."})
         return
     if command_text == "/systemchallenge":
-        mode = "me" if args and args[0].lower() == "me" else "both"
-        await send_system_challenge(user_id, mode, chat_id)
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired. Use /systemcreate to publish a challenge you wrote (admin only)."})
+        return
+    if command_text == "/systemcreate":
+        if user_id not in SYSTEM_CHALLENGE_ADMIN_IDS:
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "You are not authorized to publish system challenges."})
+            return
+        async with STATE_LOCK:
+            state_message_id, state = await read_app_state()
+            state.setdefault("system_drafts", {})[user_id] = {"step": "title"}
+            await write_app_state(state_message_id, state)
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Create a shared system challenge. Send its title (3–60 characters). Next you'll enter the instructions and reward. It will be sent to both participants. Use /cancel to stop."})
         return
     if command_text == "/create":
         async with STATE_LOCK:
@@ -647,6 +659,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         async with STATE_LOCK:
             state_message_id, state = await read_app_state()
             state.setdefault("drafts", {}).pop(user_id, None)
+            state.setdefault("system_drafts", {}).pop(user_id, None)
             await write_app_state(state_message_id, state)
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Creation draft cancelled. No points were spent."})
         return
@@ -692,7 +705,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             _, state = await read_app_state()
             items = [item for item in state["challenges"] if (user_id in item.get("targets", []) or user_id == item.get("creator_id")) and item.get("status") not in {"completed", "declined", "withdrawn"}]
         if not items:
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenges. Try /systemchallenge or /create."})
+            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenges. Try /systemcreate (admin) or /create."})
         else:
             lines = [f"{x['id']} · {x['title']} · {x['status']} · {x['reward']} pts" for x in items]
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Active challenges:\n" + "\n".join(lines) + "\nUse /withdraw ID if you need to stop."})
@@ -718,6 +731,71 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         return
     if command_text:
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Unknown command. Send /help to see what I can do."})
+        return
+
+    system_draft_handled = False
+    system_created = None
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        system_drafts = state.setdefault("system_drafts", {})
+        system_draft = system_drafts.get(user_id)
+        if system_draft:
+            system_draft_handled = True
+            step = system_draft.get("step")
+            if step == "title":
+                if len(text_value.strip()) < 3 or len(text_value.strip()) > 60:
+                    response = "Send a title between 3 and 60 characters."
+                else:
+                    system_draft.update({"title": text_value.strip(), "step": "prompt"})
+                    response = "Now send the challenge instructions (3–400 characters)."
+            elif step == "prompt":
+                if len(text_value.strip()) < 3 or len(text_value.strip()) > 400:
+                    response = "Instructions must be between 3 and 400 characters."
+                elif not _challenge_prompt_allowed(text_value):
+                    response = "Please remove coercion, secret recording, minors, non-consensual or dangerous elements."
+                else:
+                    system_draft.update({"prompt": text_value.strip(), "step": "reward"})
+                    response = "Set the reward as a whole number from 10 to 500 points."
+            elif step == "reward":
+                try:
+                    reward = int(text_value.strip())
+                except ValueError:
+                    reward = 0
+                if reward < 10 or reward > 500:
+                    response = "Reward must be a whole number between 10 and 500."
+                else:
+                    system_draft.update({"reward": reward, "step": "confirm"})
+                    response = "Final check: confirm all participants are adults, participation is voluntary, and all media is consensual and shared only with the agreed recipient. No secret recording, coercion, public exposure of unsuspecting people, or dangerous/illegal activity. Reply YES to publish, or /cancel."
+            elif step == "confirm":
+                if text_value.strip().lower() not in {"yes", "yes, i confirm", "i confirm"}:
+                    response = "Reply YES to publish after confirming the safety conditions, or /cancel."
+                else:
+                    targets = member_ids()
+                    if len(targets) != 2:
+                        response = "A shared system challenge requires exactly two configured Telegram members."
+                    else:
+                        _prune_challenges(state)
+                        reviewers = {target: _other_member(target) for target in targets}
+                        system_created = {
+                            "id": uuid4().hex[:10], "kind": "system", "title": system_draft["title"],
+                            "category": "admin_authored", "level": "Custom",
+                            "reward": int(system_draft["reward"]), "prompt": system_draft["prompt"],
+                            "creator_id": user_id, "reviewer_id": _other_member(user_id),
+                            "reviewers": reviewers, "targets": targets, "accepted": [],
+                            "declined": [], "submissions": [], "status": "pending",
+                            "refunded": False, "created_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                        state.setdefault("challenges", []).append(system_created)
+                        system_drafts.pop(user_id, None)
+                        response = f"System challenge {system_created['id']} published to both participants."
+            else:
+                system_drafts.pop(user_id, None)
+                response = "System challenge draft reset. Use /systemcreate to start again."
+            await write_app_state(state_message_id, state)
+    if system_draft_handled:
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
+        if system_created:
+            await _send_challenge(system_created)
         return
 
     async with STATE_LOCK:
