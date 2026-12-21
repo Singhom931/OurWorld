@@ -111,6 +111,7 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
         await main._handle_text_message({}, "101", 101, "A custom dare")
         await main._handle_text_message({}, "101", 101, "Send a private voice note within our agreed boundaries.")
         await main._handle_text_message({}, "101", 101, "100")
+        await main._handle_text_message({}, "101", 101, "YES")
 
     asyncio.run(run())
 
