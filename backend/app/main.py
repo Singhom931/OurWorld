@@ -260,9 +260,11 @@ async def _send_challenge(challenge: dict[str, Any]) -> None:
         text = (
             f"OurWorld · {challenge['kind'].title()} challenge\n\n"
             f"{challenge['title']} [{challenge['level']}]\n"
-            f"Reward: {challenge['reward']} points\n\n"
+            f"Challenge ID: {challenge['id']}\nReward: {challenge['reward']} points\n\n"
             f"{challenge['prompt']}\n\n"
-            "Optional: accept or decline freely. Declining or withdrawing has no penalty."
+            "Optional: accept or decline freely. Declining or withdrawing has no penalty.\n\n"
+            "Media privacy: bot submissions are copied to private Telegram cloud chats/channels, which are not end-to-end encrypted. "
+            "Do not submit anything you would not trust Telegram to store."
         )
         await telegram_call("sendMessage", data={
             "chat_id": target, "text": text,
@@ -620,7 +622,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 }
                 state["challenges"].append(challenge)
                 state["drafts"].pop(user_id, None)
-                response = f"Challenge created. {cost} points were spent (150% of the {reward}-point reward)."
+                response = "Challenge " + challenge["id"] + f" created. {cost} points were spent (150% of the {reward}-point reward)."
                 await write_app_state(state_message_id, state)
                 created = challenge
         else:
