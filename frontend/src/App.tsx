@@ -25,7 +25,8 @@ type Challenge = {
   created_at?: string;
   submissions: Submission[];
 };
-type GalleryPayload = { challenges: Challenge[] };
+type GalleryPayload = { challenges: Challenge[]; gallery?: Challenge[] };
+type AdminPayload = { members: { user_id: string; balance: number }[]; challenges: Challenge[]; ledger: { user_id: string; delta: number; reason: string; at: string }[] };
 type MediaUrls = Record<string, string>;
 
 function currentTelegramUserId(initData: string): string {
@@ -45,6 +46,7 @@ export default function App() {
   const params = new URLSearchParams(window.location.search);
   const challengeId = params.get("challenge_id") || "";
   const submissionId = params.get("submission_id") || "";
+  const adminMode = params.get("admin") === "1";
   const initData = window.Telegram?.WebApp?.initData || "";
   const userId = currentTelegramUserId(initData);
   const [tab, setTab] = useState<"challenges" | "gallery">(submissionId ? "gallery" : "challenges");
@@ -66,23 +68,58 @@ export default function App() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail || "Could not load the shared gallery.");
       setGallery((payload as GalleryPayload).challenges || []);
+      setSharedGallery((payload as GalleryPayload).gallery || (payload as GalleryPayload).challenges || []);
       setGalleryMessage("");
     } catch (error) {
       setGalleryMessage(error instanceof Error ? error.message : "Could not load gallery.");
     } finally { setLoading(false); }
   }
 
+  async function loadAdmin() {
+    if (!initData || !API_BASE) return;
+    setAdminBusy("loading"); setAdminMessage("");
+    try {
+      const response = await fetch(API_BASE + "/api/v1/admin/dashboard", { headers: { "X-Telegram-Init-Data": initData } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Could not load admin dashboard.");
+      setAdminData(payload as AdminPayload);
+      setPointUser((payload.members?.[0]?.user_id) || "");
+    } catch (error) {
+      setAdminMessage(error instanceof Error ? error.message : "Could not load admin dashboard.");
+    } finally { setAdminBusy(""); }
+  }
+
+  async function adminAction(key: string, url: string, method: "DELETE" | "POST", body?: unknown) {
+    if (!window.confirm(key.startsWith("delete-challenge:") ? "Delete this challenge and remove its submissions from the gallery? Stored media deletion will also be attempted." : key.startsWith("delete-submission:") ? "Delete this submission and remove it from the gallery?" : "Apply this points adjustment?")) return;
+    setAdminBusy(key); setAdminMessage("");
+    try {
+      const response = await fetch(API_BASE + url, {
+        method,
+        headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Admin action failed.");
+      setAdminMessage("Saved successfully.");
+      await loadAdmin();
+      await loadGallery();
+    } catch (error) {
+      setAdminMessage(error instanceof Error ? error.message : "Admin action failed.");
+    } finally { setAdminBusy(""); }
+  }
+
   useEffect(() => {
     window.Telegram?.WebApp?.ready();
     window.Telegram?.WebApp?.expand?.();
     void loadGallery();
-  }, [initData]);
+    if (adminMode) void loadAdmin();
+  }, [initData, adminMode]);
 
   useEffect(() => {
-    if (!initData || !API_BASE || !gallery.length) return;
+    if (!initData || !API_BASE || !sharedGallery.length) return;
     let cancelled = false;
     const created: string[] = [];
-    const jobs = gallery.flatMap((item) => item.submissions.flatMap((submission) =>
+    const jobs = sharedGallery.flatMap((item) => item.submissions.flatMap((submission) =>
       submission.media.map((media) => {
         const key = mediaKey(item.id, submission.id, media.index);
         const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index;
@@ -100,7 +137,7 @@ export default function App() {
       if (!cancelled) setMediaUrls(Object.fromEntries(entries.filter((entry) => entry[1])));
     });
     return () => { cancelled = true; created.forEach((url) => URL.revokeObjectURL(url)); };
-  }, [gallery, initData]);
+  }, [sharedGallery, initData]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
@@ -146,6 +183,49 @@ export default function App() {
     } catch (error) {
       setReviewMessage(error instanceof Error ? error.message : "Review action failed.");
     } finally { setReviewBusy(""); }
+  }
+
+  if (adminMode) {
+    return <main className="miniapp admin-page">
+      <header className="app-header">
+        <div><a className="wordmark" href="/">OURWORLD</a><p>Administrator workspace</p></div>
+        <span className="private-label">ADMIN ONLY</span>
+      </header>
+      <div className="section-heading"><div><p className="eyebrow">CONTROL CENTRE</p><h1>Admin dashboard</h1></div><button className="refresh-button" onClick={() => { void loadAdmin(); void loadGallery(); }}>↻ Refresh</button></div>
+      {adminMessage && <p className="notice">{adminMessage}</p>}
+      {!adminData && <p className="muted">{adminBusy === "loading" ? "Loading admin data…" : "Admin data unavailable."}</p>}
+      {adminData && <>
+        <section className="admin-panel">
+          <p className="eyebrow">POINT BALANCES</p><h2>Manage both accounts</h2>
+          <div className="admin-members">
+            {adminData.members.map((member) => <div className="admin-member" key={member.user_id}><span>{member.user_id}</span><strong>{member.balance} points</strong></div>)}
+          </div>
+          <div className="admin-point-form">
+            <label>Account<select value={pointUser} onChange={(event) => setPointUser(event.target.value)}>{adminData.members.map((member) => <option key={member.user_id} value={member.user_id}>{member.user_id}</option>)}</select></label>
+            <label>Adjustment (+/- points)<input type="number" value={pointDelta} onChange={(event) => setPointDelta(event.target.value)} /></label>
+            <label>Reason<input value={pointReason} onChange={(event) => setPointReason(event.target.value)} maxLength={90} /></label>
+            <button className="primary-button" disabled={!pointUser || !Number.isInteger(Number(pointDelta)) || Number(pointDelta) === 0 || !!adminBusy} onClick={() => void adminAction("points", "/api/v1/admin/points", "POST", { user_id: pointUser, delta: Number(pointDelta), reason: pointReason })}>Apply points adjustment</button>
+          </div>
+        </section>
+        <section className="admin-panel">
+          <div className="section-heading compact"><div><p className="eyebrow">ALL RECORDS</p><h2>Challenges and submissions</h2></div><a className="secondary-button" href="/">Open combined gallery</a></div>
+          {adminData.challenges.length === 0 && <p className="empty-state">No challenges exist.</p>}
+          {adminData.challenges.map((item) => <article className="admin-challenge" key={item.id}>
+            <div><strong>{item.title}</strong><p>{item.id} · {item.status} · {item.reward} points</p><small>Targets: {(item.targets || []).join(", ")}</small></div>
+            <button className="danger-button" disabled={!!adminBusy} onClick={() => void adminAction("delete-challenge:" + item.id, "/api/v1/admin/challenges/" + encodeURIComponent(item.id), "DELETE")}>Delete challenge</button>
+            {(item.submissions || []).map((submission) => <div className="admin-submission" key={submission.id}>
+              <span>{submission.user_id} · {submission.status} · {submission.id}</span>
+              <button className="danger-button small-danger" disabled={!!adminBusy} onClick={() => void adminAction("delete-submission:" + submission.id, "/api/v1/admin/challenges/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id), "DELETE")}>Remove from gallery</button>
+            </div>)}
+          </article>)}
+        </section>
+        <section className="admin-panel">
+          <p className="eyebrow">RECENT POINT ACTIVITY</p>
+          {adminData.ledger.slice().reverse().map((entry, index) => <div className="admin-member" key={entry.at + index}><span>{entry.user_id} · {entry.reason}</span><strong>{entry.delta > 0 ? "+" : ""}{entry.delta}</strong></div>)}
+        </section>
+      </>}
+      <footer className="app-footer">ADMIN ACTIONS ARE RESTRICTED BY SERVER-SIDE TELEGRAM ID CHECKS</footer>
+    </main>;
   }
 
   if (challengeId && !submissionId) {
@@ -202,8 +282,8 @@ export default function App() {
     </section>}
     {tab === "gallery" && <section className="gallery-section">
       <div className="section-heading"><div><p className="eyebrow">VISIBLE TO BOTH PARTICIPANTS</p><h1>Shared gallery</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
-      {gallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).length === 0 && <p className="empty-state">Submissions will appear here after they're uploaded.</p>}
-      {gallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).map(({ item, submission }) => {
+      {sharedGallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).length === 0 && <p className="empty-state">Submissions will appear here after they're uploaded.</p>}
+      {sharedGallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).map(({ item, submission }) => {
         const expectedReviewer = item.reviewers?.[submission.user_id] || item.reviewer_id || "";
         const canReview = expectedReviewer === userId && submission.status === "awaiting_review";
         const focused = item.id === challengeId && submission.id === submissionId;
