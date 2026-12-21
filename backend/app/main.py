@@ -384,7 +384,7 @@ async def _send_challenge(challenge: dict[str, Any]) -> None:
             f"{challenge['title']} [{challenge['level']}]\n"
             f"Challenge ID: {challenge['id']}\nReward: {challenge['reward']} points\n\n"
             f"{challenge['prompt']}\n\n"
-            "When you're ready, tap Submit media and send your photo, video, or audio."
+            "When you're ready, tap Submit media to choose from your gallery or camera."
         )
         await telegram_call("sendMessage", data={
             "chat_id": target, "text": text,
