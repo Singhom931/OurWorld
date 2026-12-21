@@ -195,32 +195,103 @@ async def world_info() -> dict[str, str]:
 
 
 CHALLENGE_DECK: list[dict[str, Any]] = [
-    {"title":"Private photo reveal","category":"private_media","level":"Private","reward":25,"prompt":"Create a private photo in a look or pose you choose. Send only what you are comfortable sharing with your partner."},
-    {"title":"Voice-note temptation","category":"remote_tease","level":"Private","reward":20,"prompt":"Send a private, flirtatious voice note or a short fantasy that fits your shared boundaries."},
-    {"title":"Mirror mood","category":"private_media","level":"Private","reward":25,"prompt":"Create a private mirror photo in an outfit that makes you feel confident. You choose how revealing it is."},
-    {"title":"Good morning, trouble","category":"remote_tease","level":"Private","reward":20,"prompt":"Send a playful good-morning message or voice note that gives your partner something to look forward to."},
-    {"title":"Outfit roulette","category":"private_media","level":"Daring","reward":35,"prompt":"Choose from three looks you are comfortable showing. Let your partner pick one, then send a private photo of that look."},
-    {"title":"Two-minute video tease","category":"remote_tease","level":"Daring","reward":40,"prompt":"Record a short, suggestive video for your partner. Keep it within your agreed media boundaries; no surprise or live recording."},
-    {"title":"Fantasy scene","category":"roleplay","level":"Daring","reward":45,"prompt":"Write or voice-record a short adult roleplay scene using a theme you have both approved."},
-    {"title":"The slow reveal","category":"private_media","level":"Daring","reward":45,"prompt":"Send a small sequence of private photos that gradually reveal a chosen outfit or look. Stop at the level you selected."},
-    {"title":"Secret signal","category":"remote_tease","level":"Daring","reward":35,"prompt":"Invent a discreet code phrase with your partner and use it in a message when you both have privacy."},
-    {"title":"Choose my look","category":"private_media","level":"Daring","reward":40,"prompt":"Offer your partner two or three pre-approved outfit or styling choices, then send a photo of the selected option."},
-    {"title":"Audio-only flirt","category":"remote_tease","level":"Daring","reward":40,"prompt":"Send a private audio message describing a romantic or suggestive scenario you both enjoy. Keep it within your agreed limits."},
-    {"title":"Private dance clip","category":"private_media","level":"Daring","reward":50,"prompt":"Record a short dance or playful movement clip in a private space. You control the outfit and framing."},
-    {"title":"Fantasy roulette","category":"roleplay","level":"Risky","reward":60,"prompt":"Pick one premise from your mutually approved roleplay list and exchange a short in-character voice note."},
-    {"title":"Consent-first flirt","category":"consensual_social","level":"Risky","reward":60,"prompt":"If you genuinely want to, have a brief, respectful flirtatious conversation with another adult only when they clearly welcome it. Be honest, accept no immediately, and do not record them."},
-    {"title":"Opt-in audience confidence","category":"consensual_social","level":"Risky","reward":70,"prompt":"If independently comfortable, visit an explicitly adult, opt-in venue or community. Follow its rules; no surprise exposure, pressure, or recording of others."},
-    {"title":"Private cinematic set","category":"private_media","level":"Risky","reward":65,"prompt":"Create a daring-looking photo set in a legal private location where you have permission and complete privacy. Avoid physical risk and bystanders."},
-    {"title":"Roleplay roulette","category":"roleplay","level":"Extreme","reward":90,"prompt":"Choose a mutually approved adult roleplay premise, then exchange a short in-character video or voice-note sequence. Either person can pause or veto any element."},
-    {"title":"Three-part private story","category":"remote_tease","level":"Extreme","reward":100,"prompt":"Build a three-part adult-themed story for your partner using text, voice and optional private images you are comfortable sharing."},
-    {"title":"Surprise soundtrack","category":"remote_tease","level":"Private","reward":25,"prompt":"Make a short playlist or choose a song that captures the mood you want to share, then send a voice note explaining why."},
-    {"title":"Private photo scavenger hunt","category":"private_media","level":"Daring","reward":45,"prompt":"Create three creative, non-identifying close-up photos in your private space and let your partner guess what they show."},
-    {"title":"Mutual yes-list","category":"connection","level":"Private","reward":25,"prompt":"Each of you privately writes one yes, one maybe and one no for future remote play. Share only what you choose and compare boundaries."},
-    {"title":"Compliment with a twist","category":"remote_tease","level":"Private","reward":20,"prompt":"Send your partner three specific compliments: one about appearance, one about personality and one about something only you notice."},
-    {"title":"Voice-led date","category":"connection","level":"Daring","reward":40,"prompt":"Plan a short remote date where one person guides the atmosphere with voice notes, music and a shared drink or snack."},
-    {"title":"Opt-in adult community","category":"consensual_social","level":"Risky","reward":70,"prompt":"If you both want to explore social interaction, use an explicitly adult, consent-based community. Be transparent about relationship status, respect platform rules, and never share anyone's content without permission."},
+    {
+        "title": "At-home look reveal", "category": "private_media", "level": "Private", "reward": 25,
+        "prompt": "AT HOME · PHOTO. Pick an outfit you feel attractive in. Take 2 private photos: one full outfit and one close-up detail (face, hands, neckline, or another area you choose). Send both to your partner. Completion: both photos are submitted. No nudity is required; choose your own limit."
+    },
+    {
+        "title": "Window-light portrait", "category": "private_media", "level": "Private", "reward": 25,
+        "prompt": "AT HOME · PHOTO. Stand inside your room beside a window and use the natural light for a portrait. Take 3 shots: looking at the camera, looking away, and a pose you choose. Keep the window covering closed enough that nobody outside can see you. Send the 3 photos privately. Completion: all 3 shots are submitted."
+    },
+    {
+        "title": "Mirror outfit video", "category": "private_media", "level": "Playful", "reward": 35,
+        "prompt": "AT HOME · VIDEO. Record a 10–20 second mirror video showing an outfit you chose. Turn once, pause for 2 seconds, then give the camera your best look. Keep the framing and outfit within your comfort level. Send the clip privately. Completion: one 10–20 second clip is submitted."
+    },
+    {
+        "title": "Three-frame tease", "category": "private_media", "level": "Playful", "reward": 35,
+        "prompt": "AT HOME · 3 PHOTOS. Make a sequence with the same outfit: photo 1 standing normally, photo 2 a different pose, photo 3 a close-up detail or accessory. You decide how much of yourself appears. Send the three photos in order. Completion: the complete 3-photo sequence is submitted."
+    },
+    {
+        "title": "Choose my next look", "category": "private_media", "level": "Private", "reward": 30,
+        "prompt": "AT HOME · PHOTO. Choose 2 outfits you are genuinely happy to wear. Send one photo of each outfit, labelled A and B. Your partner picks one; change into the chosen look and send a final photo. Completion: 3 photos total, including the final chosen look. You may veto either option."
+    },
+    {
+        "title": "Private 15-second dance", "category": "private_media", "level": "Playful", "reward": 40,
+        "prompt": "AT HOME · VIDEO. Choose a song and record a 15–30 second dance in a private room. Include 3 moves: a start pose, one move you like, and a finish pose. Any outfit and movement are fine. Send the clip privately. Completion: one 15–30 second video is submitted."
+    },
+    {
+        "title": "Close-up mystery", "category": "private_media", "level": "Private", "reward": 30,
+        "prompt": "AT HOME · PHOTO. Take 3 close-up photos of ordinary details around you or details of your outfit/accessories. Keep identifying documents, addresses and other people out of frame. Your partner guesses what each photo shows. Completion: send all 3 photos and reveal the answers."
+    },
+    {
+        "title": "Voice plus visual", "category": "private_media", "level": "Playful", "reward": 40,
+        "prompt": "AT HOME · PHOTO + AUDIO. Send one photo in a look you chose, then record a 10–20 second voice note saying what you like about that look and what mood you wanted to create. Completion: one photo and one voice note are submitted."
+    },
+    {
+        "title": "The slow outfit reveal", "category": "private_media", "level": "Bold", "reward": 50,
+        "prompt": "AT HOME · 3 PHOTOS. Start in a comfortable everyday outfit. Take photo 1 as-is, photo 2 after adding or changing one styling detail, and photo 3 in your final chosen look. This is a styling reveal, not a requirement to undress. Send the photos in order. Completion: all 3 photos are submitted."
+    },
+    {
+        "title": "Camera-confidence clip", "category": "private_media", "level": "Playful", "reward": 40,
+        "prompt": "AT HOME · VIDEO. Record a 15–25 second clip looking into the camera. Say one confident sentence, pause, then smile or strike a pose you like. You choose the outfit and framing. Send the clip privately. Completion: one 15–25 second clip is submitted."
+    },
+    {
+        "title": "Balcony or doorway portrait", "category": "private_media", "level": "Private", "reward": 30,
+        "prompt": "AT HOME · PHOTO. If you have a private balcony or doorway, take 2 portraits there; otherwise use a wall inside your home. Keep clothing on and make sure neighbours and passers-by cannot see into a private moment. Send 2 photos. Completion: both portraits are submitted. Skip the balcony if it is not private or safe."
+    },
+    {
+        "title": "Pick the frame", "category": "private_media", "level": "Playful", "reward": 35,
+        "prompt": "AT HOME · PHOTO. Take 3 versions of the same portrait: close-up, waist-up, and full outfit. Choose the one you like best and tell your partner why. Completion: submit all 3 photos and name your favourite."
+    },
+    {
+        "title": "Window-side silhouette", "category": "private_media", "level": "Bold", "reward": 45,
+        "prompt": "AT HOME · PHOTO OR VIDEO. From inside a fully private room, use window light to create a clothed silhouette or shadow portrait. Take 2 photos or record a 10-second clip. Close curtains/blinds as needed so nobody outside can see you. Completion: submit the 2 photos or one 10-second clip."
+    },
+    {
+        "title": "Outfit detail reel", "category": "private_media", "level": "Playful", "reward": 40,
+        "prompt": "AT HOME · VIDEO. Record a 15-second clip with 3 close-up shots of outfit details or accessories, then finish with a full look. Keep the camera on items and areas you choose. Completion: submit one 15-second video containing all 4 shots."
+    },
+    {
+        "title": "Near-home colour hunt", "category": "near_home", "level": "Private", "reward": 30,
+        "prompt": "NEAR HOME · 3 PHOTOS. Take a short walk in a familiar, safe area near home and photograph 3 things in the same colour. Do not photograph strangers, house numbers, vehicle plates or private property. Send the 3 photos and name the colour. Completion: 3 safe, non-identifying photos."
+    },
+    {
+        "title": "Five-minute walk clip", "category": "near_home", "level": "Playful", "reward": 35,
+        "prompt": "NEAR HOME · VIDEO. During a normal, safe walk near home, record a 10–15 second clip of your shoes walking or a tree/sky view. Do not film other people or traffic. Send the clip and one sentence about where the walk took you in general terms (no address). Completion: one clip and one sentence."
+    },
+    {
+        "title": "Outside-the-door portrait", "category": "near_home", "level": "Private", "reward": 30,
+        "prompt": "NEAR HOME · PHOTO. If it is permitted and safe, take 2 fully clothed portraits in a quiet shared outdoor area near your home. Do not block anyone, trespass, or include neighbours. If not suitable, take them just inside your doorway instead. Completion: submit 2 portraits."
+    },
+    {
+        "title": "Sky check-in", "category": "near_home", "level": "Private", "reward": 20,
+        "prompt": "NEAR HOME · PHOTO + TEXT. Step outside only if convenient and safe. Photograph the sky from a nearby open area or your window, then send a 2-sentence check-in describing your mood and one thing you wish your partner could see. Completion: one sky photo and 2 sentences."
+    },
+    {
+        "title": "Private-room point of view", "category": "private_media", "level": "Bold", "reward": 50,
+        "prompt": "AT HOME · VIDEO. Record a 20-second first-person clip showing a small sequence in your room: the door/room entrance, an outfit or accessory you chose, and a final pose. Keep personal documents, screens, addresses and other people out of frame. Completion: one 20-second clip with all 3 parts."
+    },
+    {
+        "title": "Partner's photo brief", "category": "private_media", "level": "Playful", "reward": 40,
+        "prompt": "AT HOME · PHOTO. Ask your partner to choose one of 3 safe prompts: 'soft and sweet', 'confident portrait', or 'mysterious lighting'. Create 2 photos matching the chosen prompt. You retain final say over outfit, pose and framing. Completion: submit 2 photos."
+    },
+    {
+        "title": "Ten-second goodnight video", "category": "private_media", "level": "Private", "reward": 25,
+        "prompt": "AT HOME · VIDEO. Before bed, record a 10–15 second goodnight clip: say your partner's name, share one thing you appreciated today, and end with a gesture you choose. Completion: submit one 10–15 second video."
+    },
+    {
+        "title": "A little more daring", "category": "private_media", "level": "Bold", "reward": 55,
+        "prompt": "AT HOME · PHOTO. Choose a private photo style that feels a little bolder than your usual one: dramatic lighting, a confident pose, a favourite outfit, or a close crop. Take 2 versions and send only the one(s) you freely choose. Completion: submit at least one photo. No nudity or specific body exposure is required."
+    },
+    {
+        "title": "Two-location mini story", "category": "near_home", "level": "Playful", "reward": 40,
+        "prompt": "HOME + NEAR HOME · 2 PHOTOS. Take one photo in a comfortable spot at home and a second from a safe nearby outdoor spot or window view. Make them look like two scenes in a tiny story and add a one-line caption for each. Avoid addresses and identifiable strangers. Completion: 2 photos and 2 captions."
+    },
+    {
+        "title": "Make a private teaser", "category": "private_media", "level": "Bold", "reward": 60,
+        "prompt": "AT HOME · PHOTO + VIDEO. Create a private teaser for your partner: one chosen-look photo plus a 10–15 second video with a greeting, a pose or movement you choose, and a playful sign-off. Keep it within your agreed boundaries. Completion: one photo and one video are submitted."
+    },
 ]
-
 
 UNSAFE_CHALLENGE_PHRASES = (
     "without consent", "non consensual", "non-consensual", "secretly record",
