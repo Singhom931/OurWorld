@@ -289,6 +289,7 @@ async def send_system_challenge(requester_id: str, mode: str, chat_id: int) -> N
             "category": template["category"], "level": template["level"],
             "reward": template["reward"], "prompt": template["prompt"],
             "creator_id": "system", "reviewer_id": reviewer or requester_id,
+            "reviewers": {target: (target if mode == "me" else _other_member(target)) for target in targets},
             "targets": targets, "accepted": [], "declined": [],
             "submissions": [], "status": "pending", "refunded": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -341,6 +342,10 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 await _refund_creator(state, challenge)
                 if len(challenge["declined"]) == len(challenge["targets"]):
                     challenge["status"] = "declined"
+                elif challenge.get("kind") == "system":
+                    approved_users = {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"}
+                    if all(t in set(challenge["declined"]) | approved_users for t in challenge["targets"]):
+                        challenge["status"] = "completed"
                 answer = "Declined. No points were taken from you."
         elif action == "submit":
             if actor not in challenge.get("accepted", []) or actor in challenge.get("declined", []):
@@ -363,7 +368,8 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 answer = "Withdrawn. No penalty; any challenge cost was refunded."
         elif action in {"approve", "revise"}:
             submission = next((s for s in challenge.get("submissions", []) if s.get("id") == submission_id), None)
-            if actor != str(challenge.get("reviewer_id", "")):
+            expected_reviewer = str(challenge.get("reviewers", {}).get(submission.get("user_id")) if submission else challenge.get("reviewer_id", ""))
+            if actor != expected_reviewer:
                 answer = "Only the designated reviewer can review this submission."
             elif not submission or submission.get("status") != "awaiting_review":
                 answer = "That submission is no longer awaiting review."
@@ -372,8 +378,9 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
                 _ledger(state, submission["user_id"], int(challenge["reward"]), f"Completed {challenge['title']}")
                 if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
-                    other_open = any(s.get("status") == "awaiting_review" for s in challenge.get("submissions", []))
-                    challenge["status"] = "awaiting_review" if other_open else "completed"
+                    accounted = set(challenge.get("declined", []))
+                    accounted.update(s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved")
+                    challenge["status"] = "completed" if all(t in accounted for t in challenge["targets"]) else "active"
                 else:
                     challenge["status"] = "completed"
                 notification = (submission["user_id"], f"Your submission for “{challenge['title']}” was approved. +{challenge['reward']} points.")
@@ -427,16 +434,22 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
         challenge["submissions"] = challenge["submissions"][-3:]
         challenge["status"] = "awaiting_review"
         state.setdefault("selected", {}).pop(user_id, None)
-        if str(challenge.get("reviewer_id")) == user_id:
+        reviewer_for_user = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
+        if reviewer_for_user == user_id:
             submission["status"] = "approved"
             submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
             _ledger(state, user_id, int(challenge["reward"]), f"Completed {challenge['title']}")
-            challenge["status"] = "completed"
+            if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
+                accounted = set(challenge.get("declined", []))
+                accounted.update(s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved")
+                challenge["status"] = "completed" if all(t in accounted for t in challenge["targets"]) else "active"
+            else:
+                challenge["status"] = "completed"
             self_review = True
             reviewer = None
         else:
             self_review = False
-            reviewer = str(challenge.get("reviewer_id", ""))
+            reviewer = reviewer_for_user
         await write_app_state(state_message_id, state)
     await telegram_call("sendMessage", data={
         "chat_id": chat_id,
@@ -464,7 +477,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             "/create — create a challenge for your partner (costs 150% of its reward)\n"
             "/challenges — list active challenges\n"
             "/points — see balance and recent transactions\n"
-            "/withdraw ID — withdraw from a challenge\n"
+            "/withdraw ID — withdraw from a challenge\n/cancelchallenge ID — cancel your custom challenge\n"
             "/cancel — cancel the current creation draft\n"
             "/desktop — open the optional Mini App\n\n"
             "All challenges are optional. No penalties for declining or withdrawing."
@@ -494,6 +507,22 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             state.setdefault("drafts", {}).pop(user_id, None)
             await write_app_state(state_message_id, state)
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Creation draft cancelled. No points were spent."})
+        return
+    if command_text == "/cancelchallenge" and args:
+        challenge_id = args[0]
+        async with STATE_LOCK:
+            state_message_id, state = await read_app_state()
+            challenge = next((item for item in state["challenges"] if item.get("id") == challenge_id), None)
+            if not challenge or str(challenge.get("creator_id")) != user_id or challenge.get("kind") != "user":
+                response = "Only the creator can cancel their custom challenge."
+            elif challenge.get("submissions"):
+                response = "This challenge already has a submission and cannot be cancelled by the creator."
+            else:
+                challenge["status"] = "withdrawn"
+                await _refund_creator(state, challenge)
+                await write_app_state(state_message_id, state)
+                response = "Challenge cancelled and your point cost was refunded."
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
         return
     if command_text == "/withdraw" and args:
         challenge_id = args[0]
@@ -572,7 +601,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                     "id": uuid4().hex[:10], "kind": "user", "title": draft["title"],
                     "category": "user_created", "level": "Custom", "reward": reward,
                     "cost": cost, "prompt": draft["prompt"], "creator_id": user_id,
-                    "reviewer_id": user_id, "targets": [recipient], "accepted": [],
+                    "reviewer_id": user_id, "reviewers": {recipient: user_id}, "targets": [recipient], "accepted": [],
                     "declined": [], "submissions": [], "status": "pending",
                     "refunded": False, "created_at": datetime.now(timezone.utc).isoformat(),
                 }
@@ -646,27 +675,30 @@ async def upload_file(
         files={"document": (filename, content, file.content_type or "application/octet-stream")},
     )
     document = result.get("document") or {}
-    message_id, records = await read_file_index()
-    if len(records) >= MAX_INDEX_ITEMS:
-        raise HTTPException(status_code=507, detail="File index is full; archive entries before adding more.")
-    record = {
-        "id": str(uuid4()), "name": filename, "size": len(content),
-        "mime_type": file.content_type or "application/octet-stream",
-        "file_id": document.get("file_id"), "storage_message_id": result["message_id"],
-        "uploaded_by": str(user["id"]), "created_at": datetime.now(timezone.utc).isoformat(),
-        "deleted": False,
-    }
-    records.append(record)
-    await write_file_index(message_id, records)
+    async with STATE_LOCK:
+        message_id, records = await read_file_index()
+        if len(records) >= MAX_INDEX_ITEMS:
+            raise HTTPException(status_code=507, detail="File index is full; archive entries before adding more.")
+        record = {
+            "id": str(uuid4()), "name": filename, "size": len(content),
+            "mime_type": file.content_type or "application/octet-stream",
+            "file_id": document.get("file_id"), "storage_message_id": result["message_id"],
+            "uploaded_by": str(user["id"]), "created_at": datetime.now(timezone.utc).isoformat(),
+            "deleted": False,
+        }
+        records.append(record)
+        await write_file_index(message_id, records)
     return {key: value for key, value in record.items() if key != "file_id"}
 
 
 @app.get("/api/v1/files", tags=["files"])
 async def list_files(init_data: str = Header(default="", alias="X-Telegram-Init-Data")) -> dict[str, Any]:
     await require_member(init_data)
-    _, records = await read_file_index()
+    async with STATE_LOCK:
+        _, records = await read_file_index()
+        visible_records = [item for item in records if not item.get("deleted")]
     return {"files": [{key: value for key, value in item.items() if key != "file_id"}
-                      for item in records if not item.get("deleted")]}
+                      for item in visible_records]}
 
 
 @app.delete("/api/v1/files/{file_id}", tags=["files"])
@@ -675,16 +707,17 @@ async def soft_delete_file(
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
 ) -> dict[str, bool]:
     await require_member(init_data)
-    message_id, records = await read_file_index()
-    found = False
-    for item in records:
-        if item.get("id") == file_id:
-            item["deleted"] = True
-            found = True
-            break
-    if not found:
-        raise HTTPException(status_code=404, detail="File not found.")
-    await write_file_index(message_id, records)
+    async with STATE_LOCK:
+        message_id, records = await read_file_index()
+        found = False
+        for item in records:
+            if item.get("id") == file_id:
+                item["deleted"] = True
+                found = True
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="File not found.")
+        await write_file_index(message_id, records)
     return {"deleted": True}
 
 
@@ -694,8 +727,9 @@ async def download_file(
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
 ) -> Response:
     await require_member(init_data)
-    _, records = await read_file_index()
-    record = next((item for item in records if item.get("id") == file_id and not item.get("deleted")), None)
+    async with STATE_LOCK:
+        _, records = await read_file_index()
+        record = next((item for item in records if item.get("id") == file_id and not item.get("deleted")), None)
     if not record or not record.get("file_id"):
         raise HTTPException(status_code=404, detail="File not found.")
     file_info = await telegram_call("getFile", data={"file_id": record["file_id"]})
