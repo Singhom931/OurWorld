@@ -645,7 +645,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             state_message_id, state = await read_app_state()
             state.setdefault("system_drafts", {})[user_id] = {"step": "title"}
             await write_app_state(state_message_id, state)
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Create a shared system challenge. Send its title (3–60 characters). Next you'll enter the instructions and reward. It will be sent to both participants. Use /cancel to stop."})
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Create two separate system challenges. First you will create the one assigned only to you, then a different one assigned only to the other participant. Each has its own title, instructions and reward. Use /cancel to stop."})
         return
     if command_text == "/create":
         async with STATE_LOCK:
@@ -733,7 +733,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         return
 
     system_draft_handled = False
-    system_created = None
+    system_created = []
     async with STATE_LOCK:
         state_message_id, state = await read_app_state()
         system_drafts = state.setdefault("system_drafts", {})
@@ -741,60 +741,92 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         if system_draft:
             system_draft_handled = True
             step = system_draft.get("step")
-            if step == "title":
-                if len(text_value.strip()) < 3 or len(text_value.strip()) > 60:
-                    response = "Send a title between 3 and 60 characters."
-                else:
-                    system_draft.update({"title": text_value.strip(), "step": "prompt"})
-                    response = "Now send the challenge instructions (3–400 characters)."
-            elif step == "prompt":
-                if len(text_value.strip()) < 3 or len(text_value.strip()) > 400:
-                    response = "Instructions must be between 3 and 400 characters."
-                elif not _challenge_prompt_allowed(text_value):
-                    response = "Please remove coercion, secret recording, minors, non-consensual or dangerous elements."
-                else:
-                    system_draft.update({"prompt": text_value.strip(), "step": "reward"})
-                    response = "Set the reward as a whole number from 10 to 500 points."
-            elif step == "reward":
-                try:
-                    reward = int(text_value.strip())
-                except ValueError:
-                    reward = 0
-                if reward < 10 or reward > 500:
-                    response = "Reward must be a whole number between 10 and 500."
-                else:
-                    system_draft.update({"reward": reward, "step": "confirm"})
-                    response = "Final check: confirm all participants are adults, participation is voluntary, and all media is consensual and shared only with the agreed recipient. No secret recording, coercion, public exposure of unsuspecting people, or dangerous/illegal activity. Reply YES to publish, or /cancel."
-            elif step == "confirm":
-                if text_value.strip().lower() not in {"yes", "yes, i confirm", "i confirm"}:
-                    response = "Reply YES to publish after confirming the safety conditions, or /cancel."
-                else:
-                    targets = member_ids()
-                    if len(targets) != 2:
-                        response = "A shared system challenge requires exactly two configured Telegram members."
+            targets = member_ids()
+            if len(targets) != 2 or user_id not in targets:
+                response = "System challenge authoring needs exactly two configured members, including your own Telegram account. Check ALLOWED_TELEGRAM_USER_IDS."
+                system_drafts.pop(user_id, None)
+            else:
+                target_order = [user_id, _other_member(user_id)]
+                target_index = int(system_draft.get("target_index", 0))
+                target_label = "your challenge" if target_index == 0 else "the other participant's challenge"
+                if step == "title":
+                    if len(text_value.strip()) < 3 or len(text_value.strip()) > 60:
+                        response = "Send a title between 3 and 60 characters."
+                    else:
+                        system_draft.update({"title": text_value.strip(), "step": "prompt"})
+                        response = f"Now send the instructions for {target_label} (3–400 characters)."
+                elif step == "prompt":
+                    if len(text_value.strip()) < 3 or len(text_value.strip()) > 400:
+                        response = "Instructions must be between 3 and 400 characters."
+                    elif not _challenge_prompt_allowed(text_value):
+                        response = "Please remove coercion, secret recording, minors, non-consensual or dangerous elements."
+                    else:
+                        system_draft.update({"prompt": text_value.strip(), "step": "reward"})
+                        response = f"Set the reward for {target_label} as a whole number from 10 to 500 points."
+                elif step == "reward":
+                    try:
+                        reward = int(text_value.strip())
+                    except ValueError:
+                        reward = 0
+                    if reward < 10 or reward > 500:
+                        response = "Reward must be a whole number between 10 and 500."
+                    else:
+                        system_draft.setdefault("challenges", []).append({
+                            "target_id": target_order[target_index],
+                            "title": system_draft["title"],
+                            "prompt": system_draft["prompt"],
+                            "reward": reward,
+                        })
+                        if target_index == 0:
+                            system_draft.update({"target_index": 1, "step": "title"})
+                            system_draft.pop("title", None)
+                            system_draft.pop("prompt", None)
+                            response = "Your challenge is saved. Now create the separate challenge for the other participant. Send its title (3–60 characters)."
+                        else:
+                            system_draft["step"] = "confirm"
+                            first, second = system_draft["challenges"]
+                            response = (
+                                "Both separate challenges are ready:\n"
+                                f"• You: {first['title']} · {first['reward']} points\n"
+                                f"• Other participant: {second['title']} · {second['reward']} points\n\n"
+                                "Final check: both participants are adults, participation is voluntary, and all media is consensual and shared only with the agreed recipient. No secret recording, coercion, public exposure of unsuspecting people, or dangerous/illegal activity. Reply YES to publish both, or /cancel."
+                            )
+                elif step == "confirm":
+                    if text_value.strip().lower() not in {"yes", "yes, i confirm", "i confirm"}:
+                        response = "Reply YES to publish both separate challenges after confirming the safety conditions, or /cancel."
                     else:
                         _prune_challenges(state)
-                        reviewers = {target: _other_member(target) for target in targets}
-                        system_created = {
-                            "id": uuid4().hex[:10], "kind": "system", "title": system_draft["title"],
-                            "category": "admin_authored", "level": "Custom",
-                            "reward": int(system_draft["reward"]), "prompt": system_draft["prompt"],
-                            "creator_id": user_id, "reviewer_id": _other_member(user_id),
-                            "reviewers": reviewers, "targets": targets, "accepted": [],
-                            "declined": [], "submissions": [], "status": "pending",
-                            "refunded": False, "created_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                        state.setdefault("challenges", []).append(system_created)
+                        for draft_item in system_draft.get("challenges", []):
+                            if len(state["challenges"]) >= 5:
+                                _prune_challenges(state)
+                            target = draft_item["target_id"]
+                            reviewer = _other_member(target)
+                            challenge = {
+                                "id": uuid4().hex[:10], "kind": "system",
+                                "title": draft_item["title"], "category": "admin_authored",
+                                "level": "Custom", "reward": int(draft_item["reward"]),
+                                "prompt": draft_item["prompt"], "creator_id": user_id,
+                                "reviewer_id": reviewer or target,
+                                "reviewers": {target: reviewer or target},
+                                "targets": [target], "accepted": [], "declined": [],
+                                "submissions": [], "status": "pending", "refunded": False,
+                                "created_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                            state["challenges"].append(challenge)
+                            system_created.append(challenge)
                         system_drafts.pop(user_id, None)
-                        response = f"System challenge {system_created['id']} published to both participants."
-            else:
-                system_drafts.pop(user_id, None)
-                response = "System challenge draft reset. Use the private admin command to start again."
+                        response = (
+                            f"Published two independent system challenges. Your challenge: {system_created[0]['id']}. "
+                            f"Other participant's challenge: {system_created[1]['id']}. Each was sent only to its assigned recipient."
+                        )
+                else:
+                    system_drafts.pop(user_id, None)
+                    response = "System challenge draft reset. Use /owforge to start again."
             await write_app_state(state_message_id, state)
     if system_draft_handled:
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
-        if system_created:
-            await _send_challenge(system_created)
+        for challenge in system_created:
+            await _send_challenge(challenge)
         return
 
     async with STATE_LOCK:
