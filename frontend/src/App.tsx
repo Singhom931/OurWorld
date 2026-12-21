@@ -101,10 +101,10 @@ export default function App() {
         {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="challenge-reward">Reward · {challenge.reward} points</p></> : !challengeMessage ? <p>Loading challenge…</p> : null}
         {challenge && !challengeMessage.startsWith("Submission saved") && !challengeMessage.includes("sent to your partner") && <div className="challenge-upload-actions">
           <label className="upload-button">{challengeBusy ? "Uploading…" : "▧ Choose from gallery"}
-            <input type="file" accept="image/*,video/*,audio/*" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+            <input type="file" accept="image/*,video/*,audio/*" multiple disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
           </label>
           <label className="upload-button camera-button">{challengeBusy ? "Uploading…" : "◎ Take a photo / video"}
-            <input type="file" accept="image/*,video/*" capture="environment" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+            <input type="file" accept="image/*,video/*" capture="environment" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
           </label>
           <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can select multiple files from your gallery in one submission; camera capture is one at a time.</p>
         </div>}
