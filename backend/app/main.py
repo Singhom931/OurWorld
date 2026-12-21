@@ -677,8 +677,18 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         if not items:
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "No active challenges. Try /systemcreate (admin) or /create."})
         else:
-            lines = [f"{x['id']} · {x['title']} · {x['status']} · {x['reward']} pts" for x in items]
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Active challenges:\n" + "\n".join(lines)})
+            for challenge in items:
+                await telegram_call("sendMessage", data={
+                    "chat_id": chat_id,
+                    "text": (
+                        f"OurWorld · {challenge['kind'].title()} challenge\\n\\n"
+                        f"{challenge['title']} [{challenge.get('level', 'Custom')}]\\n"
+                        f"Challenge ID: {challenge['id']}\\nReward: {challenge['reward']} points\\n\\n"
+                        f"{challenge['prompt']}\\n\\n"
+                        "Tap Submit media when you're ready to send your evidence."
+                    ),
+                    "reply_markup": json.dumps(_challenge_buttons(challenge["id"])),
+                })
         return
     if command_text == "/submissions":
         async with STATE_LOCK:
