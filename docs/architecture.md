@@ -1,21 +1,32 @@
 # Architecture notes
 
 ## Interfaces
-1. Telegram bot: commands, notifications and attachment intake.
+1. Telegram bot: commands and notifications through a FastAPI webhook.
 2. Telegram Mini App: responsive desktop-like interface embedded in Telegram.
-3. Both interfaces call the same FastAPI backend and operate on the same world.
+3. Both interfaces use the same FastAPI backend.
 
 ## Identity
-Telegram Mini App initData must be validated server-side using the bot token before accepting identity claims. The frontend must not submit a trusted user ID as proof of identity. A later milestone will add invitation codes, member linking, sessions and role-based authorization.
+The backend validates Telegram Mini App initData using the bot token and rejects stale or tampered data. Access is restricted by ALLOWED_TELEGRAM_USER_IDS. Do not trust a client-supplied Telegram user ID.
 
-## Storage
-- PostgreSQL stores metadata, membership, permissions and activity records.
-- Local PC storage is the primary source of truth for original files.
-- Telegram file_id values may be stored as optional references for convenient delivery.
-- Vault content must be encrypted before persistence, with key management designed separately.
+## Persistence and files
+- No SQL database or persistent Render disk is used.
+- Telegram private channels are the persistent data layer.
+- TELEGRAM_STORAGE_CHAT_ID stores original uploaded files.
+- TELEGRAM_STATE_CHAT_ID stores a pinned JSON index of file metadata and Telegram message references.
+- File deletion is a soft delete in the index; the original storage-channel message is retained.
+- The initial file index is deliberately capped to keep the pinned JSON record below Telegram message limits. This is a foundation implementation, not a general-purpose database.
+- Bot API file uploads and downloads have size limits; this implementation caps uploads at 20 MB.
+- Back up the private channels. Deleting the pinned state message or storage messages can break recovery.
 
 ## Network
-Telegram Mini Apps require an HTTPS origin. For a home-hosted setup, expose the frontend through a carefully configured HTTPS reverse proxy or Tailscale Serve. Do not expose the database or API directly to the public internet.
+Telegram Mini Apps require an HTTPS frontend URL. The backend webhook URL is PUBLIC_API_URL + /api/v1/telegram/webhook. The webhook uses TELEGRAM_WEBHOOK_SECRET.
+The bot must be an administrator in both private channels; it needs permission to post messages and pin the state index in the state channel.
+
+## Security and product principles
+- Only the two explicitly allow-listed Telegram accounts should access private APIs.
+- Vault encryption is a separate future milestone. Do not store plaintext secrets in Telegram.
+- Telegram cloud channels are not end-to-end encrypted Secret Chats.
+- Challenge participation must remain voluntary; declining or withdrawing must not incur a penalty.
 
 ## Foundation scope
-This branch does not yet include production authentication, invitations, file upload endpoints, vault encryption or full challenge mechanics.
+The deployed foundation includes API health, bot webhook command handling, Telegram channel file uploads, a pinned state index, file listing and soft deletion. It does not yet include full chat history, vault encryption, challenge state or production-grade backup automation.
