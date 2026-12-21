@@ -7,3 +7,9 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+declare global {
+  interface Window {
+    Telegram?: { WebApp?: { initData: string; ready: () => void; expand?: () => void } };
+  }
+}
