@@ -2,7 +2,7 @@
 
 OurWorld is a private two-person virtual desktop delivered as a Telegram Mini App. The React frontend is hosted on Render, FastAPI handles application requests and Telegram private channels provide persistent file storage and a small structured state index.
 
-> **Foundation status:** Telegram webhook, basic Telegram-native system challenge triggers, a curated starter challenge deck, media submissions and basic approval/points flow are implemented on the feature branch. Automated scheduled challenges, user-created challenges, AI-generated variations, encrypted vault and robust transactional state remain future milestones.
+> **Foundation status:** Telegram-native system and user-created challenges, media submissions, partner review, points and Telegram webhook setup are implemented on the feature branch. Scheduled delivery, AI-generated variations, vault encryption and multi-instance-safe persistence remain future milestones.
 
 ## Stack
 - Frontend: React, TypeScript, Vite (Render Static Site)
@@ -35,7 +35,7 @@ Configure these API environment variables in Render (never commit secrets):
 - `CORS_ORIGINS` (localhost plus the frontend HTTPS origin)
 - `APP_SECRET_KEY` (long random value)
 
-Once the bot token, webhook secret and public API URL are configured, register the webhook using Telegram's setWebhook API with URL `https://ourworld-api-rdqb.onrender.com/api/v1/telegram/webhook` and secret_token equal to `TELEGRAM_WEBHOOK_SECRET`. Telegram Mini App URL must be HTTPS. In BotFather, configure the bot's menu button to open the frontend URL.
+The backend registers its webhook automatically on startup when the bot token, webhook secret and public API URL are configured. Telegram Mini App URL must be HTTPS. The backend also configures the bot menu button to open the frontend URL.
 
 ## Local development (Windows PowerShell)
 ```powershell
