@@ -20,7 +20,7 @@ The current first version selects from a curated, code-defined deck and avoids r
 
 ## Custom challenges
 
-A participant can create a challenge for the other participant through a three-step Telegram conversation: title, description and reward. The reward must be 10–500 points. The creator pays 150% of the reward when the challenge is created; the recipient can accept, decline or withdraw. The creator reviews submissions and approves or requests a revision. Declining, withdrawing or creator cancellation before submission refunds the creator's cost. The current implementation requires the creator to have enough earned points first.
+A participant can create a challenge for the other participant through a Telegram conversation: title, description, reward and a final YES confirmation of adult consent and safety conditions. The reward must be 10–500 points. The creator pays 150% of the reward when the challenge is created; the recipient can accept, decline or withdraw. The creator reviews submissions and approves or requests a revision. Declining, withdrawing or creator cancellation before submission refunds the creator's cost. The current implementation requires the creator to have enough earned points first.
 
 ## Initial challenge deck
 
