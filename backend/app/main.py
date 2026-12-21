@@ -362,9 +362,15 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 answer = "This challenge is already completed."
             else:
                 challenge["declined"] = list(set(challenge.get("declined", []) + [actor]))
-                challenge["status"] = "withdrawn" if all(x in challenge["declined"] for x in challenge["targets"]) or challenge.get("kind") == "user" else "active"
+                for item in challenge.get("submissions", []):
+                    if item.get("user_id") == actor and item.get("status") in {"awaiting_review", "needs_revision"}:
+                        item["status"] = "withdrawn"
                 state.setdefault("selected", {}).pop(actor, None)
                 await _refund_creator(state, challenge)
+                if challenge.get("kind") == "user" or all(x in set(challenge["declined"]) | {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"} for x in challenge["targets"]):
+                    challenge["status"] = "withdrawn" if challenge.get("kind") == "user" else "completed"
+                else:
+                    challenge["status"] = "active"
                 answer = "Withdrawn. No penalty; any challenge cost was refunded."
         elif action in {"approve", "revise"}:
             submission = next((s for s in challenge.get("submissions", []) if s.get("id") == submission_id), None)
@@ -387,6 +393,7 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 answer = f"Approved. {challenge['reward']} points awarded."
             else:
                 submission["status"] = "needs_revision"
+                notification = (submission["user_id"], f"A revision was requested for “{challenge['title']}”. You can tap Submit media again or withdraw without penalty.")
                 answer = "Revision requested. The participant can submit again or withdraw."
         else:
             answer = "Unknown action."
@@ -533,9 +540,14 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 response = "Challenge not found or cannot be withdrawn."
             else:
                 challenge["declined"] = list(set(challenge.get("declined", []) + [user_id]))
-                challenge["status"] = "withdrawn" if challenge.get("kind") == "user" or all(x in challenge["declined"] for x in challenge["targets"]) else "active"
+                for item in challenge.get("submissions", []):
+                    if item.get("user_id") == user_id and item.get("status") in {"awaiting_review", "needs_revision"}:
+                        item["status"] = "withdrawn"
                 state.setdefault("selected", {}).pop(user_id, None)
                 await _refund_creator(state, challenge)
+                approved = {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"}
+                accounted = set(challenge["declined"]) | approved
+                challenge["status"] = "withdrawn" if challenge.get("kind") == "user" else ("completed" if all(x in accounted for x in challenge["targets"]) else "active")
                 response = "Withdrawn. No penalty; the creator's challenge cost was refunded."
                 await write_app_state(state_message_id, state)
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
