@@ -514,10 +514,18 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
         challenge = next((item for item in state["challenges"] if item.get("id") == challenge_id), None)
         if not challenge or user_id not in challenge.get("targets", []) or challenge.get("status") in {"completed", "declined", "withdrawn"}:
             state.setdefault("selected", {}).pop(user_id, None)
+            try:
+                await telegram_call("deleteMessage", data={"chat_id": chat_id, "message_id": message["message_id"]})
+            except Exception:
+                pass
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Open the challenge in OurWorld and use Submit media to upload it privately."})
             return
         if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
             state.setdefault("selected", {}).pop(user_id, None)
+            try:
+                await telegram_call("deleteMessage", data={"chat_id": chat_id, "message_id": message["message_id"]})
+            except Exception:
+                pass
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Your previous submission is still waiting for review."})
             return
         if not STORAGE_CHAT_ID:
