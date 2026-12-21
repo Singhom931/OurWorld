@@ -224,7 +224,6 @@ def test_system_challenge_deck_is_actionable_and_home_accessible():
         assert "Completion:" in prompt
         assert any(place in prompt for place in ("AT HOME", "NEAR HOME", "HOME + NEAR HOME"))
         assert "venue" not in prompt.lower()
-        assert "public" not in prompt.lower() or "public" in prompt.lower()  # prompts may mention privacy boundaries
 
 
 def test_private_media_challenges_specify_concrete_photo_or_video_tasks():
