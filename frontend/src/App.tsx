@@ -51,6 +51,13 @@ export default function App() {
   const userId = currentTelegramUserId(initData);
   const [tab, setTab] = useState<"challenges" | "gallery">(submissionId || params.get("view") === "gallery" ? "gallery" : "challenges");
   const [gallery, setGallery] = useState<Challenge[]>([]);
+  const [sharedGallery, setSharedGallery] = useState<Challenge[]>([]);
+  const [adminData, setAdminData] = useState<AdminPayload | null>(null);
+  const [adminMessage, setAdminMessage] = useState("");
+  const [adminBusy, setAdminBusy] = useState("");
+  const [pointUser, setPointUser] = useState("");
+  const [pointDelta, setPointDelta] = useState("10");
+  const [pointReason, setPointReason] = useState("Admin adjustment");
   const [galleryMessage, setGalleryMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [mediaUrls, setMediaUrls] = useState<MediaUrls>({});
