@@ -1,59 +1,108 @@
 import { useEffect, useState } from "react";
 
-type AppKey = "files" | "gallery" | "messages" | "vault" | "challenges" | "settings";
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
-const apps: { key: AppKey; label: string; icon: string; detail: string }[] = [
-  { key: "files", label: "Files", icon: "▤", detail: "Shared files are stored in the private OurWorld Telegram storage channel." },
-  { key: "gallery", label: "Gallery", icon: "▧", detail: "A shared space for photos, videos and albums." },
-  { key: "messages", label: "Messages", icon: "✉", detail: "Private conversations and shared activity." },
-  { key: "vault", label: "Secret Vault", icon: "◈", detail: "Encrypted, permission-controlled private storage. Vault encryption is not enabled yet." },
-  { key: "challenges", label: "Challenges", icon: "✦", detail: "Voluntary quests, points and rewards. Participation is always optional." },
-  { key: "settings", label: "Settings", icon: "⚙", detail: "Your world, appearance and privacy controls." },
-];
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\\/$/, "");
+type MediaRef = { index: number; media_type: string; filename: string };
+type Submission = {
+  id: string;
+  user_id: string;
+  status: string;
+  submitted_at?: string;
+  reviewed_at?: string;
+  media: MediaRef[];
+};
+type Challenge = {
+  id: string;
+  kind: string;
+  title: string;
+  prompt: string;
+  reward: number;
+  level?: string;
+  status: string;
+  targets: string[];
+  reviewers?: Record<string, string>;
+  reviewer_id?: string;
+  creator_id?: string;
+  created_at?: string;
+  submissions: Submission[];
+};
+type GalleryPayload = { challenges: Challenge[] };
+type MediaUrls = Record<string, string>;
 
-type StoredFile = { id: string; name: string; size: number; created_at?: string };
-type ChallengeInfo = { id: string; title: string; prompt: string; reward: number; level?: string; status: string };
+function currentTelegramUserId(initData: string): string {
+  try {
+    const raw = new URLSearchParams(initData).get("user");
+    return raw ? String(JSON.parse(raw).id || "") : "";
+  } catch { return ""; }
+}
+function mediaKey(challengeId: string, submissionId: string, index: number) {
+  return challengeId + ":" + submissionId + ":" + index;
+}
+function niceStatus(status: string) {
+  return status.replaceAll("_", " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase());
+}
+
 export default function App() {
-  const [active, setActive] = useState<AppKey | null>(null);
-  const challengeId = new URLSearchParams(window.location.search).get("challenge_id") || "";
-  const [challenge, setChallenge] = useState<ChallengeInfo | null>(null);
+  const params = new URLSearchParams(window.location.search);
+  const challengeId = params.get("challenge_id") || "";
+  const submissionId = params.get("submission_id") || "";
+  const initData = window.Telegram?.WebApp?.initData || "";
+  const userId = currentTelegramUserId(initData);
+  const [tab, setTab] = useState<"challenges" | "gallery">(submissionId ? "gallery" : "challenges");
+  const [gallery, setGallery] = useState<Challenge[]>([]);
+  const [galleryMessage, setGalleryMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [mediaUrls, setMediaUrls] = useState<MediaUrls>({});
+  const [challenge, setChallenge] = useState<Pick<Challenge, "id" | "title" | "prompt" | "reward" | "level" | "status"> | null>(null);
   const [challengeMessage, setChallengeMessage] = useState("");
   const [challengeBusy, setChallengeBusy] = useState(false);
-  const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-  const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
-  const [files, setFiles] = useState<StoredFile[]>([]);
-  const [fileMessage, setFileMessage] = useState("");
-  const [fileBusy, setFileBusy] = useState(false);
-  const initData = window.Telegram?.WebApp?.initData || "";
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), 30000);
-    let mounted = true;
-    if (!API_BASE) setApiStatus("offline");
-    else fetch(API_BASE + "/health").then((r) => { if (mounted) setApiStatus(r.ok ? "online" : "offline"); }).catch(() => { if (mounted) setApiStatus("offline"); });
-    window.Telegram?.WebApp?.ready();
-    return () => { mounted = false; window.clearInterval(timer); };
-  }, []);
-  useEffect(() => {
-    if (active !== "files" || !initData || !API_BASE) return;
-    fetch(API_BASE + "/api/v1/files", { headers: { "X-Telegram-Init-Data": initData } })
-      .then(async (r) => { if (!r.ok) throw new Error((await r.json()).detail || "Could not load files."); return r.json(); })
-      .then((data) => { setFiles(data.files || []); setFileMessage(""); })
-      .catch((error: Error) => setFileMessage(error.message));
-  }, [active, initData]);
-  async function uploadSelected(file?: File) {
-    if (!file) return;
-    setFileBusy(true); setFileMessage("");
+  const [reviewBusy, setReviewBusy] = useState("");
+  const [reviewMessage, setReviewMessage] = useState("");
+
+  async function loadGallery() {
+    if (!initData || !API_BASE) return;
+    setLoading(true);
     try {
-      const body = new FormData(); body.append("file", file);
-      const response = await fetch(API_BASE + "/api/v1/files", { method: "POST", headers: { "X-Telegram-Init-Data": initData }, body });
+      const response = await fetch(API_BASE + "/api/v1/gallery", { headers: { "X-Telegram-Init-Data": initData } });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail || "Upload failed.");
-      setFiles((current) => [...current, payload]); setFileMessage("Uploaded to your private Telegram storage channel.");
-    } catch (error) { setFileMessage(error instanceof Error ? error.message : "Upload failed."); }
-    finally { setFileBusy(false); }
+      if (!response.ok) throw new Error(payload.detail || "Could not load the shared gallery.");
+      setGallery((payload as GalleryPayload).challenges || []);
+      setGalleryMessage("");
+    } catch (error) {
+      setGalleryMessage(error instanceof Error ? error.message : "Could not load gallery.");
+    } finally { setLoading(false); }
   }
+
   useEffect(() => {
-    if (!challengeId || !initData || !API_BASE) return;
+    window.Telegram?.WebApp?.ready();
+    window.Telegram?.WebApp?.expand?.();
+    void loadGallery();
+  }, [initData]);
+
+  useEffect(() => {
+    if (!initData || !API_BASE || !gallery.length) return;
+    let cancelled = false;
+    const created: string[] = [];
+    const jobs = gallery.flatMap((item) => item.submissions.flatMap((submission) =>
+      submission.media.map(async (media) => {
+        const key = mediaKey(item.id, submission.id, media.index);
+        const response = await fetch(
+          API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index,
+          { headers: { "X-Telegram-Init-Data": initData } },
+        );
+        if (!response.ok) return [key, ""] as const;
+        const url = URL.createObjectURL(await response.blob());
+        created.push(url);
+        return [key, url] as const;
+      }).catch(() => [mediaKey(item.id, submission.id, media.index), ""] as const)
+    ));
+    Promise.all(jobs).then((entries) => {
+      if (!cancelled) setMediaUrls(Object.fromEntries(entries.filter((entry) => entry[1])));
+    });
+    return () => { cancelled = true; created.forEach((url) => URL.revokeObjectURL(url)); };
+  }, [gallery, initData]);
+
+  useEffect(() => {
+    if (!challengeId || submissionId || !initData || !API_BASE) return;
     fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId), {
       headers: { "X-Telegram-Init-Data": initData },
     }).then(async (response) => {
@@ -61,15 +110,14 @@ export default function App() {
       if (!response.ok) throw new Error(payload.detail || "Could not load this challenge.");
       setChallenge(payload);
     }).catch((error: Error) => setChallengeMessage(error.message));
-  }, [challengeId, initData]);
+  }, [challengeId, submissionId, initData]);
 
   async function submitChallengeFiles(selectedFiles?: FileList | null) {
     if (!selectedFiles?.length || !challengeId) return;
-    const files = Array.from(selectedFiles);
     setChallengeBusy(true); setChallengeMessage("");
     try {
       const body = new FormData();
-      files.forEach((file) => body.append("files", file));
+      Array.from(selectedFiles).forEach((file) => body.append("files", file));
       const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
         method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
       });
@@ -78,50 +126,109 @@ export default function App() {
       setChallengeMessage(payload.message || "Your media was submitted.");
     } catch (error) {
       setChallengeMessage(error instanceof Error ? error.message : "Submission failed.");
-    } finally {
-      setChallengeBusy(false);
-    }
+    } finally { setChallengeBusy(false); }
   }
 
-  async function downloadFile(file: StoredFile) {
+  async function reviewSubmission(item: Challenge, submission: Submission, action: "approve" | "revise") {
+    const key = item.id + ":" + submission.id;
+    setReviewBusy(key); setReviewMessage("");
     try {
-      const response = await fetch(API_BASE + "/api/v1/files/" + file.id + "/download", { headers: { "X-Telegram-Init-Data": initData } });
-      if (!response.ok) throw new Error("Download failed.");
-      const blob = await response.blob(); const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a"); anchor.href = url; anchor.download = file.name; anchor.click(); URL.revokeObjectURL(url);
-    } catch (error) { setFileMessage(error instanceof Error ? error.message : "Download failed."); }
+      const response = await fetch(API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+        body: JSON.stringify({ action }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Review action failed.");
+      setReviewMessage(action === "approve" ? "Submission approved." : "Revision requested.");
+      await loadGallery();
+    } catch (error) {
+      setReviewMessage(error instanceof Error ? error.message : "Review action failed.");
+    } finally { setReviewBusy(""); }
   }
-  const selected = apps.find((app) => app.key === active);
-  if (challengeId) {
-    return <main className="desktop challenge-upload-screen">
-      <header className="topbar"><div className="brand"><span className="brand-mark">O</span> OURWORLD <span className="os-label">CHALLENGE SUBMISSION</span></div></header>
-      <section className="challenge-upload-card">
-        <p className="eyebrow">OURWORLD CHALLENGE</p>
-        <h1>{challenge?.title || "Submit your media"}</h1>
-        {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="challenge-reward">Reward · {challenge.reward} points</p></> : !challengeMessage ? <p>Loading challenge…</p> : null}
-        {challenge && !challengeMessage.startsWith("Submission saved") && !challengeMessage.includes("sent to your partner") && <div className="challenge-upload-actions">
-          <label className="upload-button">{challengeBusy ? "Uploading…" : "▧ Choose from gallery"}
+
+  if (challengeId && !submissionId) {
+    return <main className="miniapp upload-page">
+      <header className="app-header"><a className="wordmark" href="/">OURWORLD</a><span>CHALLENGE SUBMISSION</span></header>
+      <section className="upload-card">
+        <p className="eyebrow">YOUR CHALLENGE</p>
+        <h1>{challenge?.title || "Submit media"}</h1>
+        {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="reward">Reward · {challenge.reward} points</p></> : <p>{challengeMessage || "Loading challenge…"}</p>}
+        {challenge && !challengeMessage && <div className="upload-actions">
+          <label className="primary-button">{challengeBusy ? "Uploading…" : "Choose from gallery"}
             <input type="file" accept="image/*,video/*,audio/*" multiple disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
           </label>
-          <label className="upload-button camera-button">{challengeBusy ? "Uploading…" : "◎ Take a photo / video"}
+          <label className="secondary-button">{challengeBusy ? "Uploading…" : "Take a photo / video"}
             <input type="file" accept="image/*,video/*" capture="environment" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
           </label>
-          <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can select multiple files from your gallery in one submission; camera capture is one at a time.</p>
         </div>}
-        {challengeMessage && <p className="file-message">{challengeMessage}</p>}
-        {challengeMessage.startsWith("Submission saved") || challengeMessage.includes("sent to your partner") ? <button className="upload-button" onClick={() => window.Telegram?.WebApp?.close?.()}>Done</button> : null}
-        {!initData && <p className="file-message">Open this screen inside Telegram to submit.</p>}
+        {challengeMessage && <p className="notice">{challengeMessage}</p>}
+        {!initData && <p className="notice">Open this screen inside Telegram to submit.</p>}
+        <a className="text-link" href="/">Back to OurWorld</a>
       </section>
     </main>;
   }
-  return <main className="desktop">
-    <header className="topbar"><div className="brand"><span className="brand-mark">O</span> OURWORLD <span className="os-label">PRIVATE OS</span></div><div className="top-status"><span className={"online-dot " + (apiStatus !== "online" ? "status-muted" : "")} /> {apiStatus === "online" ? "API CONNECTED" : apiStatus === "checking" ? "CONNECTING" : "API OFFLINE"} <span>{clock}</span></div></header>
-    <section className="welcome"><p className="eyebrow">YOUR SHARED DIGITAL SPACE</p><h1>A world of <em>your own.</em></h1><p className="subheading">A private place for the two of you to create, collect and explore.</p></section>
-    <section className="app-grid" aria-label="OurWorld applications">{apps.map((app) => <button className="app-icon" key={app.key} onClick={() => setActive(app.key)}><span className={"app-glyph glyph-" + app.key}>{app.icon}</span><span>{app.label}</span></button>)}</section>
-    {selected && <section className="window" role="dialog" aria-label={selected.label}><div className="window-bar"><span>{selected.icon} &nbsp; {selected.label}</span><button className="close-button" onClick={() => setActive(null)} aria-label="Close window">×</button></div><div className="window-content"><p className="eyebrow">OURWORLD APPLICATION</p><h2>{selected.label}</h2><p>{selected.detail}</p>
-      {selected.key === "files" ? <div className="file-panel">{!initData && <p>Open OurWorld from Telegram to authenticate and access shared files.</p>}<label className="upload-button">{fileBusy ? "Uploading…" : "＋ Upload a file"}<input type="file" disabled={!initData || fileBusy} onChange={(event) => { void uploadSelected(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>{fileMessage && <p className="file-message">{fileMessage}</p>}<div className="file-list">{files.map((file) => <button className="file-row" key={file.id} onClick={() => void downloadFile(file)}><span>▤ {file.name}</span><small>{(file.size / 1024 / 1024).toFixed(2)} MB · Download</small></button>)}</div></div> : <span className="coming-soon">FOUNDATION BUILD · FEATURES ROLLING OUT</span>}
-    </div></section>}
-    <nav className="dock" aria-label="Application dock">{apps.slice(0, 5).map((app) => <button key={app.key} title={app.label} onClick={() => setActive(app.key)}>{app.icon}</button>)}</nav>
-    <footer>OURWORLD · BUILT FOR TWO <span>PRIVATE BY DESIGN</span></footer>
+
+  return <main className="miniapp">
+    <header className="app-header">
+      <div><a className="wordmark" href="/">OURWORLD</a><p>Two people · One shared space</p></div>
+      <span className="private-label">PRIVATE GALLERY</span>
+    </header>
+    <nav className="tabs">
+      <button className={tab === "challenges" ? "active" : ""} onClick={() => setTab("challenges")}>Challenges <span>{gallery.length}</span></button>
+      <button className={tab === "gallery" ? "active" : ""} onClick={() => setTab("gallery")}>Shared gallery</button>
+    </nav>
+    {reviewMessage && <p className="notice global-notice">{reviewMessage}</p>}
+    {!initData && <p className="notice">Open OurWorld from Telegram to access the shared space.</p>}
+    {galleryMessage && <p className="notice">{galleryMessage}</p>}
+    {tab === "challenges" && <section className="challenge-list">
+      <div className="section-heading"><div><p className="eyebrow">YOUR SHARED WORLD</p><h1>Challenges</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
+      {loading && !gallery.length && <p className="muted">Loading challenges…</p>}
+      {!loading && !gallery.length && <p className="empty-state">No challenges yet. New challenges will appear here.</p>}
+      {gallery.map((item) => {
+        const isTarget = item.targets.includes(userId);
+        const ownPending = item.submissions.some((s) => s.user_id === userId && s.status === "awaiting_review");
+        const closed = ["completed", "declined", "withdrawn"].includes(item.status);
+        return <article className="challenge-card" key={item.id}>
+          <div className="card-top"><span className="kind">{item.kind || "Challenge"}</span><span className={"status status-" + item.status}>{niceStatus(item.status)}</span></div>
+          <h2>{item.title}</h2><p className="challenge-prompt">{item.prompt}</p>
+          <div className="card-meta"><span>{item.level || "Custom"}</span><span>{item.reward} points</span><span>{item.submissions.length} submission(s)</span></div>
+          {isTarget && !closed && !ownPending && <a className="primary-button submit-link" href={"?challenge_id=" + encodeURIComponent(item.id)}>Submit media</a>}
+          {ownPending && <p className="muted small">Your submission is awaiting review.</p>}
+          <button className="subtle-link" onClick={() => setTab("gallery")}>View submissions →</button>
+        </article>;
+      })}
+    </section>}
+    {tab === "gallery" && <section className="gallery-section">
+      <div className="section-heading"><div><p className="eyebrow">VISIBLE TO BOTH PARTICIPANTS</p><h1>Shared gallery</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
+      {gallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).length === 0 && <p className="empty-state">Submissions will appear here after they're uploaded.</p>}
+      {gallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).map(({ item, submission }) => {
+        const expectedReviewer = item.reviewers?.[submission.user_id] || item.reviewer_id || "";
+        const canReview = expectedReviewer === userId && submission.status === "awaiting_review";
+        const focused = item.id === challengeId && submission.id === submissionId;
+        return <article className={"submission-card " + (focused ? "focused" : "")} key={item.id + submission.id}>
+          <div className="submission-heading"><div><p className="eyebrow">{item.title}</p><h2>{submission.user_id === userId ? "Your submission" : "Partner submission"}</h2></div><span className={"status status-" + submission.status}>{niceStatus(submission.status)}</span></div>
+          <div className="media-grid">
+            {submission.media.map((media) => {
+              const url = mediaUrls[mediaKey(item.id, submission.id, media.index)];
+              return <div className="media-tile" key={media.index}>
+                {!url ? <span className="muted">Loading media…</span> :
+                  media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
+                  media.media_type === "video" || media.media_type === "video_note" ? <video src={url} controls playsInline /> :
+                  media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
+                  <a className="file-link" href={url} target="_blank" rel="noreferrer">{media.filename || "Open submitted file"}</a>}
+              </div>;
+            })}
+          </div>
+          <div className="submission-footer"><span>{submission.submitted_at ? new Date(submission.submitted_at).toLocaleString() : "Submission"}</span>
+            {canReview && <div className="review-actions">
+              <button className="primary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "approve")}>{reviewBusy === item.id + ":" + submission.id ? "Saving…" : "Approve"}</button>
+              <button className="secondary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "revise")}>Request revision</button>
+            </div>}
+          </div>
+        </article>;
+      })}
+    </section>}
+    <footer className="app-footer">OURWORLD · SHARED BETWEEN TWO INVITED ACCOUNTS</footer>
   </main>;
 }
