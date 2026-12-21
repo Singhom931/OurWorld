@@ -55,6 +55,43 @@ async def telegram_call(method: str, *, data: dict[str, Any] | None = None,
     return payload["result"]
 
 
+@app.on_event("startup")
+async def configure_telegram_webhook() -> None:
+    """Register the Telegram webhook whenever this Render service starts."""
+    if not BOT_TOKEN or not WEBHOOK_SECRET or not PUBLIC_API_URL.startswith("https://"):
+        print("Telegram webhook not registered: token, secret, or HTTPS API URL is missing.")
+        return
+
+    webhook_url = f"{PUBLIC_API_URL.rstrip('/')}/api/v1/telegram/webhook"
+    try:
+        result = await telegram_call(
+            "setWebhook",
+            data={
+                "url": webhook_url,
+                "secret_token": WEBHOOK_SECRET,
+                "allowed_updates": json.dumps(["message", "edited_message"]),
+                "drop_pending_updates": "false",
+            },
+        )
+        print(f"Telegram webhook registered: {bool(result)}")
+
+        if WEBAPP_URL.startswith("https://"):
+            await telegram_call(
+                "setChatMenuButton",
+                data={
+                    "menu_button": json.dumps({
+                        "type": "web_app",
+                        "text": "Open OurWorld",
+                        "web_app": {"url": WEBAPP_URL},
+                    })
+                },
+            )
+            print("Telegram Mini App menu button configured.")
+    except Exception as exc:
+        # Keep the API online; the reason is logged without exposing credentials.
+        print(f"Telegram webhook setup failed: {type(exc).__name__}: {exc}")
+
+
 def validate_init_data(init_data: str) -> dict[str, Any]:
     if not BOT_TOKEN or not init_data:
         raise HTTPException(status_code=401, detail="Telegram Mini App authentication is required.")
