@@ -24,9 +24,12 @@ The bot must be an administrator in both private channels; it needs permission t
 
 ## Security and product principles
 - Only the two explicitly allow-listed Telegram accounts should access private APIs.
-- Vault encryption is a separate future milestone. Do not store plaintext secrets in Telegram.
+- Telegram Bot API chats and private channels are cloud chats, not end-to-end encrypted Secret Chats. Challenge media is copied to the private storage channel and to the reviewer; users are warned before submitting and should avoid media they would not trust Telegram to store.
+- Vault encryption remains a separate future milestone. Do not store plaintext secrets in Telegram.
 - Telegram cloud channels are not end-to-end encrypted Secret Chats.
 - Challenge participation must remain voluntary; declining or withdrawing must not incur a penalty.
+- Custom challenges are created by a participant for the other participant; the creator spends 150% of the reward, and the cost is refunded if the challenge is declined, withdrawn or cancelled before submission.
+- Challenge state is serialized by an in-process async lock. This does not provide cross-instance transactions; keep the API to one instance until persistence is redesigned.
 
 ## Foundation scope
-The deployed foundation includes API health, bot webhook command handling, Telegram channel file uploads, a pinned state index, file listing and soft deletion. It does not yet include full chat history, vault encryption, challenge state or production-grade backup automation.
+The feature branch includes API health, automatic webhook registration, Telegram-native system and custom challenges, accept/decline/withdraw, media submission and review, points, Telegram channel file uploads, a pinned state index, file listing and soft deletion. Scheduled delivery, vault encryption, multi-instance-safe persistence and production-grade backup automation remain future work.
