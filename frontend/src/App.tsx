@@ -12,8 +12,13 @@ const apps: { key: AppKey; label: string; icon: string; detail: string }[] = [
 ];
 
 type StoredFile = { id: string; name: string; size: number; created_at?: string };
+type ChallengeInfo = { id: string; title: string; prompt: string; reward: number; level?: string; status: string };
 export default function App() {
   const [active, setActive] = useState<AppKey | null>(null);
+  const challengeId = new URLSearchParams(window.location.search).get("challenge_id") || "";
+  const [challenge, setChallenge] = useState<ChallengeInfo | null>(null);
+  const [challengeMessage, setChallengeMessage] = useState("");
+  const [challengeBusy, setChallengeBusy] = useState(false);
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
   const [files, setFiles] = useState<StoredFile[]>([]);
@@ -47,6 +52,35 @@ export default function App() {
     } catch (error) { setFileMessage(error instanceof Error ? error.message : "Upload failed."); }
     finally { setFileBusy(false); }
   }
+  useEffect(() => {
+    if (!challengeId || !initData || !API_BASE) return;
+    fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId), {
+      headers: { "X-Telegram-Init-Data": initData },
+    }).then(async (response) => {
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Could not load this challenge.");
+      setChallenge(payload);
+    }).catch((error: Error) => setChallengeMessage(error.message));
+  }, [challengeId, initData]);
+
+  async function submitChallengeFile(file?: File) {
+    if (!file || !challengeId) return;
+    setChallengeBusy(true); setChallengeMessage("");
+    try {
+      const body = new FormData(); body.append("file", file);
+      const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
+        method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Submission failed.");
+      setChallengeMessage(payload.message || "Your media was submitted.");
+    } catch (error) {
+      setChallengeMessage(error instanceof Error ? error.message : "Submission failed.");
+    } finally {
+      setChallengeBusy(false);
+    }
+  }
+
   async function downloadFile(file: StoredFile) {
     try {
       const response = await fetch(API_BASE + "/api/v1/files/" + file.id + "/download", { headers: { "X-Telegram-Init-Data": initData } });
@@ -56,6 +90,28 @@ export default function App() {
     } catch (error) { setFileMessage(error instanceof Error ? error.message : "Download failed."); }
   }
   const selected = apps.find((app) => app.key === active);
+  if (challengeId) {
+    return <main className="desktop challenge-upload-screen">
+      <header className="topbar"><div className="brand"><span className="brand-mark">O</span> OURWORLD <span className="os-label">CHALLENGE SUBMISSION</span></div></header>
+      <section className="challenge-upload-card">
+        <p className="eyebrow">OURWORLD CHALLENGE</p>
+        <h1>{challenge?.title || "Submit your media"}</h1>
+        {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="challenge-reward">Reward · {challenge.reward} points</p></> : !challengeMessage ? <p>Loading challenge…</p> : null}
+        {challenge && !challengeMessage.startsWith("Submission saved") && !challengeMessage.includes("sent to your partner") && <div className="challenge-upload-actions">
+          <label className="upload-button">{challengeBusy ? "Uploading…" : "▧ Choose from gallery"}
+            <input type="file" accept="image/*,video/*,audio/*" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+          </label>
+          <label className="upload-button camera-button">{challengeBusy ? "Uploading…" : "◎ Take a photo / video"}
+            <input type="file" accept="image/*,video/*" capture="environment" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+          </label>
+          <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can submit one file at a time.</p>
+        </div>}
+        {challengeMessage && <p className="file-message">{challengeMessage}</p>}
+        {challengeMessage.startsWith("Submission saved") || challengeMessage.includes("sent to your partner") ? <button className="upload-button" onClick={() => window.Telegram?.WebApp?.close()}>Done</button> : null}
+        {!initData && <p className="file-message">Open this screen inside Telegram to submit.</p>}
+      </section>
+    </main>;
+  }
   return <main className="desktop">
     <header className="topbar"><div className="brand"><span className="brand-mark">O</span> OURWORLD <span className="os-label">PRIVATE OS</span></div><div className="top-status"><span className={"online-dot " + (apiStatus !== "online" ? "status-muted" : "")} /> {apiStatus === "online" ? "API CONNECTED" : apiStatus === "checking" ? "CONNECTING" : "API OFFLINE"} <span>{clock}</span></div></header>
     <section className="welcome"><p className="eyebrow">YOUR SHARED DIGITAL SPACE</p><h1>A world of <em>your own.</em></h1><p className="subheading">A private place for the two of you to create, collect and explore.</p></section>
