@@ -107,7 +107,7 @@ export default function App() {
           <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can submit one file at a time.</p>
         </div>}
         {challengeMessage && <p className="file-message">{challengeMessage}</p>}
-        {challengeMessage.startsWith("Submission saved") || challengeMessage.includes("sent to your partner") ? <button className="upload-button" onClick={() => window.Telegram?.WebApp?.close()}>Done</button> : null}
+        {challengeMessage.startsWith("Submission saved") || challengeMessage.includes("sent to your partner") ? <button className="upload-button" onClick={() => window.Telegram?.WebApp?.close?.()}>Done</button> : null}
         {!initData && <p className="file-message">Open this screen inside Telegram to submit.</p>}
       </section>
     </main>;
