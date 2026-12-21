@@ -13,6 +13,7 @@ interface Window {
     WebApp?: {
       initData: string;
       ready: () => void;
+      close?: () => void;
       expand?: () => void;
     };
   };
