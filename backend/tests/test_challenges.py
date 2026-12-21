@@ -121,3 +121,28 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
     assert created[0]["reward"] == 100
     assert created[0]["reviewer_id"] == "101"
     assert not state["drafts"]
+
+
+def test_submission_history_command_lists_own_items(monkeypatch):
+    state = {
+        "challenges": [{
+            "title": "Voice dare",
+            "submissions": [{"user_id": "101", "media_type": "voice", "status": "awaiting_review"}],
+        }],
+    }
+    sent = []
+
+    async def read_state():
+        return 1, state
+
+    async def telegram_call(method, *, data=None, **kwargs):
+        sent.append(data)
+        return {}
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
+
+    asyncio.run(main._handle_text_message({}, "101", 101, "/submissions"))
+
+    assert "Voice dare" in sent[0]["text"]
+    assert "awaiting_review" in sent[0]["text"]
