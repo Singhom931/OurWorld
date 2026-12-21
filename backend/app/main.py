@@ -466,14 +466,21 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
         "text": "Submission saved to OurWorld Files. " + ("Your personal challenge is complete and points were awarded." if self_review else "It is waiting for your partner's review."),
     })
     if reviewer and reviewer != user_id:
-        await telegram_call("sendMessage", data={
-            "chat_id": reviewer,
-            "text": f"Submission received for “{challenge['title']}”. Review it below.",
-            "reply_markup": json.dumps({"inline_keyboard": [[
-                {"text": "Approve", "callback_data": f"ow:approve:{challenge_id}:{submission['id']}"},
-                {"text": "Request revision", "callback_data": f"ow:revise:{challenge_id}:{submission['id']}"},
-            ]]}),
-        })
+        review_markup = json.dumps({"inline_keyboard": [[
+            {"text": "Approve", "callback_data": f"ow:approve:{challenge_id}:{submission['id']}"},
+            {"text": "Request revision", "callback_data": f"ow:revise:{challenge_id}:{submission['id']}"},
+        ]]})
+        try:
+            await telegram_call("copyMessage", data={
+                "chat_id": reviewer, "from_chat_id": chat_id,
+                "message_id": message["message_id"], "reply_markup": review_markup,
+            })
+        except Exception:
+            await telegram_call("sendMessage", data={
+                "chat_id": reviewer,
+                "text": f"Submission received for “{challenge['title']}”. Review ID {submission['id']}.",
+                "reply_markup": review_markup,
+            })
 
 
 async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: int, text_value: str) -> None:
