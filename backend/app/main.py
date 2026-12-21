@@ -214,6 +214,13 @@ async def require_member(init_data: str) -> dict[str, Any]:
     return validate_init_data(init_data)
 
 
+def require_admin(user: dict[str, Any]) -> str:
+    user_id = str(user.get("id", ""))
+    if user_id not in SYSTEM_CHALLENGE_ADMIN_IDS:
+        raise HTTPException(status_code=403, detail="Admin access is required.")
+    return user_id
+
+
 @app.get("/health", tags=["system"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "ourworld-api"}
@@ -611,6 +618,12 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 "text": "Open the shared challenges and submissions gallery:",
                 "reply_markup": json.dumps(_webapp_button("Open shared gallery", WEBAPP_URL)),
             })
+            if user_id in SYSTEM_CHALLENGE_ADMIN_IDS:
+                await telegram_call("sendMessage", data={
+                    "chat_id": chat_id,
+                    "text": "Admin controls: manage challenges, gallery submissions and both point balances.",
+                    "reply_markup": json.dumps(_webapp_button("Open admin dashboard", f"{WEBAPP_URL.rstrip('/')}/?admin=1")),
+                })
         return
     if command_text == "/systemchallenge":
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired."})
@@ -923,7 +936,120 @@ async def get_gallery(
                 "created_at": challenge.get("created_at"),
                 "submissions": submissions,
             })
-    return {"challenges": challenges}
+    user_id = str(validate_init_data(init_data).get("id", ""))
+    personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
+    return {"challenges": personal_challenges, "gallery": challenges}
+
+
+@app.get("/api/v1/admin/dashboard", tags=["admin"])
+async def admin_dashboard(
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        return {
+            "members": [
+                {"user_id": member, "balance": int(state.get("balances", {}).get(member, 0))}
+                for member in member_ids()
+            ],
+            "challenges": state.get("challenges", []),
+            "ledger": state.get("ledger", [])[-30:],
+        }
+
+
+@app.delete("/api/v1/admin/challenges/{challenge_id}", tags=["admin"])
+async def admin_delete_challenge(
+    challenge_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        media_message_ids = [
+            message_id
+            for submission in challenge.get("submissions", [])
+            for message_id in submission.get("storage_message_ids", [])
+        ]
+        state["challenges"] = [item for item in state.get("challenges", []) if item.get("id") != challenge_id]
+        await write_app_state(state_message_id, state)
+    deleted_media = 0
+    for message_id in media_message_ids:
+        try:
+            await telegram_call("deleteMessage", data={"chat_id": STORAGE_CHAT_ID, "message_id": message_id})
+            deleted_media += 1
+        except Exception as exc:
+            print(f"Admin media cleanup failed: {type(exc).__name__}")
+    return {"deleted": True, "media_deleted": deleted_media}
+
+
+@app.delete("/api/v1/admin/challenges/{challenge_id}/submissions/{submission_id}", tags=["admin"])
+async def admin_delete_submission(
+    challenge_id: str,
+    submission_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        submission = next((item for item in challenge.get("submissions", []) if item.get("id") == submission_id), None)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Submission not found.")
+        media_message_ids = list(submission.get("storage_message_ids", []))
+        challenge["submissions"] = [item for item in challenge.get("submissions", []) if item.get("id") != submission_id]
+        if not challenge["submissions"] and challenge.get("status") in {"awaiting_review", "completed"}:
+            challenge["status"] = "active"
+        await write_app_state(state_message_id, state)
+    deleted_media = 0
+    for message_id in media_message_ids:
+        try:
+            await telegram_call("deleteMessage", data={"chat_id": STORAGE_CHAT_ID, "message_id": message_id})
+            deleted_media += 1
+        except Exception as exc:
+            print(f"Admin media cleanup failed: {type(exc).__name__}")
+    return {"deleted": True, "media_deleted": deleted_media}
+
+
+@app.post("/api/v1/admin/points", tags=["admin"])
+async def admin_adjust_points(
+    payload: dict[str, Any] = Body(...),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    target = str(payload.get("user_id", ""))
+    if target not in ALLOWED_USERS:
+        raise HTTPException(status_code=400, detail="Choose one of the two invited accounts.")
+    reason = str(payload.get("reason", "Admin adjustment")).strip() or "Admin adjustment"
+    if len(reason) > 90:
+        raise HTTPException(status_code=400, detail="Reason must be 90 characters or fewer.")
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        balances = state.setdefault("balances", {})
+        if "balance" in payload:
+            desired = int(payload["balance"])
+            if desired < 0:
+                raise HTTPException(status_code=400, detail="Balance cannot be negative.")
+            delta = desired - int(balances.get(target, 0))
+        else:
+            delta = int(payload.get("delta", 0))
+        if delta == 0:
+            raise HTTPException(status_code=400, detail="Enter a non-zero adjustment or a different target balance.")
+        if int(balances.get(target, 0)) + delta < 0:
+            raise HTTPException(status_code=400, detail="Adjustment would make the balance negative.")
+        _ledger(state, target, delta, f"Admin: {reason}")
+        await write_app_state(state_message_id, state)
+        balance = int(state.get("balances", {}).get(target, 0))
+    return {"user_id": target, "balance": balance, "delta": delta}
 
 
 @app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}", tags=["gallery"])
