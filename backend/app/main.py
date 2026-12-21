@@ -616,7 +616,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             await telegram_call("sendMessage", data={
                 "chat_id": chat_id,
                 "text": "Open the shared challenges and submissions gallery:",
-                "reply_markup": json.dumps(_webapp_button("Open shared gallery", WEBAPP_URL)),
+                "reply_markup": json.dumps(_webapp_button("Open shared gallery", WEBAPP_URL.rstrip("/") + "/?view=gallery")),
             })
             if user_id in SYSTEM_CHALLENGE_ADMIN_IDS:
                 await telegram_call("sendMessage", data={
@@ -670,7 +670,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         return
     if command_text in {"/challenges", "/submissions", "/gallery"}:
         if WEBAPP_URL.startswith("https://"):
-            keyboard = {"inline_keyboard": [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL}}]]}
+            keyboard = {"inline_keyboard": [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL.rstrip("/") + "/?view=gallery"}}]]}
             await telegram_call("sendMessage", data={
                 "chat_id": chat_id,
                 "text": "Your shared challenges and submissions are in the OurWorld Mini App.",
