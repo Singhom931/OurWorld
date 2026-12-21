@@ -5,17 +5,29 @@ on:
     branches: [main, "feature/**"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    env:
+      APP_ENV: test
+      APP_SECRET_KEY: ci-only-not-a-real-secret
+      DATABASE_URL: postgresql+psycopg://ourworld:ci-only-password@127.0.0.1:5432/ourworld_test
+      CORS_ORIGINS: http://localhost:5173
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: pytest -q
       - run: python -m compileall -q app
@@ -40,10 +52,27 @@ jobs:
     defaults:
       run:
         working-directory: bot
+    env:
+      # Deliberately fake: CI must never need or expose the live bot token.
+      TELEGRAM_BOT_TOKEN: "123456789:ci-placeholder-token"
+      TELEGRAM_WEBAPP_URL: "https://example.invalid/ourworld"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: bot/requirements.txt
       - run: pip install -r requirements.txt
       - run: python -m compileall -q .
+      - run: python -c "import main; assert main.WEBAPP_URL.startswith('https://')"
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose configuration with safe CI values
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
