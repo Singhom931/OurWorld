@@ -2,7 +2,7 @@
 
 OurWorld is a private two-person virtual desktop delivered as a Telegram Mini App. The React frontend is hosted on Render, FastAPI handles application requests and Telegram private channels provide persistent file storage and a small structured state index.
 
-> **Foundation status:** desktop launcher, API health, Telegram webhook commands and Telegram-channel file storage are being brought online. Full messaging, encrypted vault, challenges and polished file management remain future milestones.
+> **Foundation status:** Telegram webhook, basic Telegram-native system challenge triggers, a curated starter challenge deck, media submissions and basic approval/points flow are implemented on the feature branch. Automated scheduled challenges, user-created challenges, AI-generated variations, encrypted vault and robust transactional state remain future milestones.
 
 ## Stack
 - Frontend: React, TypeScript, Vite (Render Static Site)
@@ -59,4 +59,4 @@ Open `http://localhost:5173`; API health is at `http://localhost:8000/health`. D
 - Telegram channels are cloud chats, not end-to-end encrypted Secret Chats. Vault encryption and key management are not implemented yet.
 - Challenge participation must always be voluntary.
 
-See [docs/architecture.md](docs/architecture.md) for implementation details.
+See [docs/architecture.md](docs/architecture.md) for implementation details and [docs/telegram-challenges.md](docs/telegram-challenges.md) for the Telegram challenge commands, starter deck, generation model and limitations.
