@@ -951,6 +951,9 @@ async def get_gallery(
                 "level": challenge.get("level"),
                 "status": challenge.get("status"),
                 "targets": challenge.get("targets", []),
+                "reviewers": challenge.get("reviewers", {}),
+                "reviewer_id": challenge.get("reviewer_id"),
+                "creator_id": challenge.get("creator_id"),
                 "created_at": challenge.get("created_at"),
                 "submissions": submissions,
             })
