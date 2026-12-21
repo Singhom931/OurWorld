@@ -6,6 +6,7 @@ from app import main
 
 
 def test_ledger_tracks_spend_and_refund():
+    # The creator debit and refund are separate, auditable ledger entries.
     state = {"balances": {"101": 200}, "ledger": []}
     main._ledger(state, "101", -150, "Created challenge")
     main._ledger(state, "101", 150, "Refund")
