@@ -505,7 +505,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             "/systemchallenge — shared random challenge\n"
             "/systemchallenge me — personal challenge\n"
             "/create — create a challenge for your partner (costs 150% of its reward)\n"
-            "/challenges — list active challenges\n"
+            "/challenges — list active challenges\n/submissions — view your recent submissions\n"
             "/points — see balance and recent transactions\n"
             "/withdraw ID — withdraw from a challenge\n/cancelchallenge ID — cancel your custom challenge\n"
             "/cancel — cancel the current creation draft\n"
@@ -584,6 +584,17 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
         else:
             lines = [f"{x['id']} · {x['title']} · {x['status']} · {x['reward']} pts" for x in items]
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Active challenges:\n" + "\n".join(lines) + "\nUse /withdraw ID if you need to stop."})
+        return
+    if command_text == "/submissions":
+        async with STATE_LOCK:
+            _, state = await read_app_state()
+            rows = []
+            for challenge in state.get("challenges", []):
+                for submission in challenge.get("submissions", []):
+                    if submission.get("user_id") == user_id:
+                        rows.append(f"{challenge.get('title', 'Challenge')} · {submission.get('media_type', 'media')} · {submission.get('status', 'unknown')}")
+        message_text = "Your recent submissions:\n" + ("\n".join(rows[-10:]) if rows else "No submissions yet.")
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": message_text})
         return
     if command_text == "/points":
         async with STATE_LOCK:
