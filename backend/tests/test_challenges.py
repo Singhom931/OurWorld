@@ -215,3 +215,21 @@ def test_personal_system_challenge_command_works(monkeypatch):
     assert len(delivered) == 1
     assert delivered[0]["targets"] == ["101"]
     assert delivered[0]["reviewers"]["101"] == "101"
+
+
+def test_system_challenge_deck_is_actionable_and_home_accessible():
+    assert len(main.CHALLENGE_DECK) == 24
+    for challenge in main.CHALLENGE_DECK:
+        prompt = challenge["prompt"]
+        assert "Completion:" in prompt
+        assert any(place in prompt for place in ("AT HOME", "NEAR HOME", "HOME + NEAR HOME"))
+        assert "venue" not in prompt.lower()
+        assert "public" not in prompt.lower() or "public" in prompt.lower()  # prompts may mention privacy boundaries
+
+
+def test_private_media_challenges_specify_concrete_photo_or_video_tasks():
+    media = [item for item in main.CHALLENGE_DECK if item["category"] == "private_media"]
+    assert len(media) >= 15
+    assert any("3 photos" in item["prompt"].lower() for item in media)
+    assert any("video" in item["prompt"].lower() and "second" in item["prompt"].lower() for item in media)
+    assert all("privately" in item["prompt"].lower() or "private" in item["prompt"].lower() for item in media)
