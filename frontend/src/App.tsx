@@ -63,11 +63,13 @@ export default function App() {
     }).catch((error: Error) => setChallengeMessage(error.message));
   }, [challengeId, initData]);
 
-  async function submitChallengeFile(file?: File) {
-    if (!file || !challengeId) return;
+  async function submitChallengeFiles(selectedFiles?: FileList | null) {
+    if (!selectedFiles?.length || !challengeId) return;
+    const files = Array.from(selectedFiles);
     setChallengeBusy(true); setChallengeMessage("");
     try {
-      const body = new FormData(); body.append("file", file);
+      const body = new FormData();
+      files.forEach((file) => body.append("files", file));
       const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
         method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
       });
@@ -104,7 +106,7 @@ export default function App() {
           <label className="upload-button camera-button">{challengeBusy ? "Uploading…" : "◎ Take a photo / video"}
             <input type="file" accept="image/*,video/*" capture="environment" disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
           </label>
-          <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can submit one file at a time.</p>
+          <p className="upload-hint">Choose an existing photo or video, or use your device camera. You can select multiple files from your gallery in one submission; camera capture is one at a time.</p>
         </div>}
         {challengeMessage && <p className="file-message">{challengeMessage}</p>}
         {challengeMessage.startsWith("Submission saved") || challengeMessage.includes("sent to your partner") ? <button className="upload-button" onClick={() => window.Telegram?.WebApp?.close?.()}>Done</button> : null}
