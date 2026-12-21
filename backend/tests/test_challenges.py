@@ -92,8 +92,7 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
         return 1, state
 
     async def write_state(message_id, new_state):
-        state.clear()
-        state.update(new_state)
+        return None
 
     async def telegram_call(method, *, data=None, **kwargs):
         sent.append((method, data))
