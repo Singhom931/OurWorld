@@ -580,30 +580,39 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
     menu_commands = {
         "✨ Create challenge": "/create",
         "📋 Challenges": "/challenges",
+        "🖼 Gallery": "/gallery",
         "🏆 Points": "/points",
     }
     text_value = menu_commands.get(text_value, text_value)
     command_text = text_value.split()[0].split("@")[0].lower() if text_value.startswith("/") else ""
     args = text_value.split()[1:] if command_text else []
     if command_text in {"/start", "/help"}:
+        welcome = (
+            "Welcome to OurWorld. Open the shared Mini App to see challenges and the gallery. "
+            "Use the buttons below or /create, /challenges, /gallery and /points."
+        )
+        if user_id in SYSTEM_CHALLENGE_ADMIN_IDS:
+            welcome += "\\n\\nAdmin: /owforge creates the two private system challenges."
+        keyboard = {
+            "keyboard": [
+                [{"text": "✨ Create challenge"}, {"text": "📋 Challenges"}],
+                [{"text": "🖼 Gallery"}, {"text": "🏆 Points"}],
+            ],
+            "resize_keyboard": True, "is_persistent": True,
+        }
+        if WEBAPP_URL.startswith("https://"):
+            keyboard["inline_keyboard"] = [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL}}]]
         await telegram_call("sendMessage", data={
             "chat_id": chat_id,
-            "text": "Welcome to OurWorld. Open the Mini App to see shared challenges and the gallery. You can also use /create, /challenges, /points and /owforge (admin).",
-            "reply_markup": json.dumps({
-                "keyboard": [
-                    [{"text": "✨ Create challenge"}, {"text": "📋 Challenges"}],
-                    [{"text": "🏆 Points"}],
-                ],
-                "resize_keyboard": True, "is_persistent": True,
-            }),
+            "text": welcome,
+            "reply_markup": json.dumps(keyboard),
         })
         return
     if command_text == "/systemchallenge":
-        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired. Use the private admin command to publish a system challenge."})
+        await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Random system challenges have been retired."})
         return
     if command_text == "/owforge":
         if user_id not in SYSTEM_CHALLENGE_ADMIN_IDS:
-            await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "You are not authorized to publish system challenges."})
             return
         async with STATE_LOCK:
             state_message_id, state = await read_app_state()
@@ -642,7 +651,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
                 response = "Challenge cancelled and your point cost was refunded."
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": response})
         return
-    if command_text in {"/challenges", "/submissions"}:
+    if command_text in {"/challenges", "/submissions", "/gallery"}:
         if WEBAPP_URL.startswith("https://"):
             keyboard = {"inline_keyboard": [[{"text": "Open shared gallery", "web_app": {"url": WEBAPP_URL}}]]}
             await telegram_call("sendMessage", data={
