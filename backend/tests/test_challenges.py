@@ -231,4 +231,4 @@ def test_private_media_challenges_specify_concrete_photo_or_video_tasks():
     assert len(media) >= 15
     assert any("3 photos" in item["prompt"].lower() for item in media)
     assert any("video" in item["prompt"].lower() and "second" in item["prompt"].lower() for item in media)
-    assert all("privately" in item["prompt"].lower() or "private" in item["prompt"].lower() for item in media)
+    assert all("AT HOME" in item["prompt"] and "Completion:" in item["prompt"] for item in media)
