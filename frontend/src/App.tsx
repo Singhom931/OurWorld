@@ -49,7 +49,7 @@ export default function App() {
   const adminMode = params.get("admin") === "1";
   const initData = window.Telegram?.WebApp?.initData || "";
   const userId = currentTelegramUserId(initData);
-  const [tab, setTab] = useState<"challenges" | "gallery">(submissionId ? "gallery" : "challenges");
+  const [tab, setTab] = useState<"challenges" | "gallery">(submissionId || params.get("view") === "gallery" ? "gallery" : "challenges");
   const [gallery, setGallery] = useState<Challenge[]>([]);
   const [galleryMessage, setGalleryMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -208,7 +208,7 @@ export default function App() {
           </div>
         </section>
         <section className="admin-panel">
-          <div className="section-heading compact"><div><p className="eyebrow">ALL RECORDS</p><h2>Challenges and submissions</h2></div><a className="secondary-button" href="/">Open combined gallery</a></div>
+          <div className="section-heading compact"><div><p className="eyebrow">ALL RECORDS</p><h2>Challenges and submissions</h2></div><a className="secondary-button" href="/?view=gallery">Open combined gallery</a></div>
           {adminData.challenges.length === 0 && <p className="empty-state">No challenges exist.</p>}
           {adminData.challenges.map((item) => <article className="admin-challenge" key={item.id}>
             <div><strong>{item.title}</strong><p>{item.id} · {item.status} · {item.reward} points</p><small>Targets: {(item.targets || []).join(", ")}</small></div>
