@@ -1,0 +1,123 @@
+import asyncio
+
+import pytest
+
+from app import main
+
+
+def test_ledger_tracks_spend_and_refund():
+    state = {"balances": {"101": 200}, "ledger": []}
+    main._ledger(state, "101", -150, "Created challenge")
+    main._ledger(state, "101", 150, "Refund")
+    assert state["balances"]["101"] == 200
+    assert [item["delta"] for item in state["ledger"]] == [-150, 150]
+
+
+def test_prune_removes_terminal_history_before_rejecting():
+    state = {"challenges": [
+        {"id": "old", "status": "completed"},
+        *({"id": str(i), "status": "active"} for i in range(4)),
+    ]}
+    main._prune_challenges(state)
+    assert len(state["challenges"]) == 4
+    assert all(item["id"] != "old" for item in state["challenges"])
+
+    full = {"challenges": [{"status": "active"} for _ in range(5)]}
+    with pytest.raises(main.HTTPException) as exc:
+        main._prune_challenges(full)
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [("photo", "photo"), ("video", "video"), ("voice", "voice"),
+     ("audio", "audio"), ("video_note", "video_note"), ("document", "document")],
+)
+def test_media_type_detection(key, expected):
+    value = [{"file_id": "x"}] if key == "photo" else {"file_id": "x"}
+    media, kind = asyncio.run(main._media_from_message({key: value}))
+    assert media["file_id"] == "x"
+    assert kind == expected
+
+
+def test_review_is_routed_to_submission_specific_reviewer(monkeypatch):
+    state = {
+        "schema": 2, "files": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {},
+        "challenges": [{
+            "id": "challenge1", "kind": "system", "title": "Test", "reward": 40,
+            "targets": ["101", "202"], "creator_id": "system",
+            "reviewers": {"101": "202", "202": "101"},
+            "submissions": [{"id": "submit01", "user_id": "101", "status": "awaiting_review"}],
+            "status": "awaiting_review", "declined": [],
+        }],
+    }
+    calls = []
+    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
+
+    async def read_state():
+        return 1, state
+
+    async def write_state(message_id, new_state):
+        state.clear()
+        state.update(new_state)
+
+    async def telegram_call(method, *, data=None, **kwargs):
+        calls.append((method, data))
+        return {}
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "write_app_state", write_state)
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
+
+    asyncio.run(main._handle_callback({
+        "id": "cb1", "from": {"id": 202},
+        "data": "ow:approve:challenge1:submit01",
+    }))
+
+    assert state["balances"]["101"] == 40
+    assert state["challenges"][0]["submissions"][0]["status"] == "approved"
+    assert any(method == "sendMessage" and data["chat_id"] == "101" for method, data in calls)
+
+
+def test_custom_challenge_flow_charges_150_percent(monkeypatch):
+    state = {
+        "schema": 2, "files": [], "balances": {"101": 200, "202": 0},
+        "ledger": [], "selected": {}, "drafts": {}, "challenges": [],
+    }
+    sent = []
+    created = []
+    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
+
+    async def read_state():
+        return 1, state
+
+    async def write_state(message_id, new_state):
+        state.clear()
+        state.update(new_state)
+
+    async def telegram_call(method, *, data=None, **kwargs):
+        sent.append((method, data))
+        return {}
+
+    async def send_challenge(challenge):
+        created.append(challenge)
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "write_app_state", write_state)
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
+    monkeypatch.setattr(main, "_send_challenge", send_challenge)
+
+    async def run():
+        await main._handle_text_message({}, "101", 101, "/create")
+        await main._handle_text_message({}, "101", 101, "A custom dare")
+        await main._handle_text_message({}, "101", 101, "Send a private voice note within our agreed boundaries.")
+        await main._handle_text_message({}, "101", 101, "100")
+
+    asyncio.run(run())
+
+    assert state["balances"]["101"] == 50
+    assert state["ledger"][0]["delta"] == -150
+    assert created[0]["targets"] == ["202"]
+    assert created[0]["reward"] == 100
+    assert created[0]["reviewer_id"] == "101"
+    assert not state["drafts"]
