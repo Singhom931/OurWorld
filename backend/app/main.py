@@ -54,9 +54,38 @@ async def telegram_call(method: str, *, data: dict[str, Any] | None = None,
         raise HTTPException(status_code=503, detail="Telegram bot is not configured yet.")
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(f"{TELEGRAM_API}/{method}", data=data, files=files)
-    response.raise_for_status()
+
+    # Telegram returns HTTP 400 when editMessageText receives text identical
+    # to the current message. For state persistence this is an idempotent
+    # success, not a failed write.
+    if method == "editMessageText" and response.status_code == 400:
+        try:
+            error_payload = response.json()
+        except ValueError:
+            error_payload = {}
+        description = str(error_payload.get("description", "")).lower()
+        if "message is not modified" in description:
+            return {}
+
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        # Never log or return the request URL: it contains the bot token.
+        try:
+            error_payload = response.json()
+        except ValueError:
+            error_payload = {}
+        description = str(error_payload.get("description", "Telegram request failed"))
+        print(f"Telegram API request failed: method={method}, status={response.status_code}, description={description[:300]}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Telegram API request failed in {method} (HTTP {response.status_code}).",
+        ) from None
+
     payload = response.json()
     if not payload.get("ok"):
+        description = str(payload.get("description", "unknown error"))
+        print(f"Telegram API returned an error: method={method}, description={description[:300]}")
         raise HTTPException(status_code=502, detail=f"Telegram API error in {method}.")
     return payload["result"]
 
