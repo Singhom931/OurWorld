@@ -334,7 +334,8 @@ async def handle_incoming_media(message: dict[str, Any], user_id: str, chat_id: 
         "file_id": media.get("file_id"), "media_type": "photo" if message.get("photo") else "video",
         "status": "awaiting_review", "submitted_at": datetime.now(timezone.utc).isoformat(),
     }
-    challenge.setdefault("submissions", []).append(submission)\n    challenge["submissions"] = challenge["submissions"][-4:]
+    challenge.setdefault("submissions", []).append(submission)
+    challenge["submissions"] = challenge["submissions"][-4:]
     challenge["status"] = "awaiting_review"
     state["selected"].pop(user_id, None)
     await write_app_state(message_id, state)
