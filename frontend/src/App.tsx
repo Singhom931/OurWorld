@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\\/$/, "");
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 type MediaRef = { index: number; media_type: string; filename: string };
 type Submission = {
   id: string;
@@ -38,7 +38,7 @@ function mediaKey(challengeId: string, submissionId: string, index: number) {
   return challengeId + ":" + submissionId + ":" + index;
 }
 function niceStatus(status: string) {
-  return status.replaceAll("_", " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase());
+  return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 export default function App() {
