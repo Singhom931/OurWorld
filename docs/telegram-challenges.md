@@ -5,6 +5,7 @@
 - `/systemchallenge` or `/systemchallenge both`: generate one shared challenge and DM both allowlisted users.
 - `/systemchallenge me`: generate a challenge for the requesting user only.
 - `/challenges`: list the requesting user's active challenges.
+- `/submissions`: show the requesting user's recent submission statuses.
 - `/points`: show the requesting user's point balance and recent transactions.
 - `/create`: create a custom challenge for the other participant.
 - `/cancel`: cancel an unfinished creation draft.
