@@ -497,6 +497,15 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
 
 
 async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: int, text_value: str) -> None:
+    menu_commands = {
+        "🎲 System challenge": "/systemchallenge",
+        "✨ Create challenge": "/create",
+        "📋 My challenges": "/challenges",
+        "📩 My submissions": "/submissions",
+        "🏆 Points": "/points",
+        "🖥 Open desktop": "/desktop",
+    }
+    text_value = menu_commands.get(text_value, text_value)
     command_text = text_value.split()[0].split("@")[0].lower() if text_value.startswith("/") else ""
     args = text_value.split()[1:] if command_text else []
     if command_text in {"/start", "/help"}:
