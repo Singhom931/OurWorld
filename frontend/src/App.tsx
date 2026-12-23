@@ -269,21 +269,30 @@ export default function App() {
   useEffect(() => {
     if (tab !== "gallery" || !initData || !API_BASE || !sharedGallery.length) return;
     let cancelled = false;
-    const jobs = sharedGallery.flatMap((item) => (item.gallery_previews || []).map(async (preview) => {
-      const key = item.id + ":" + preview.id;
-      if (previewUrls[key]) return [key, previewUrls[key]] as const;
-      try {
-        const response = await fetch(API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/preview/" + encodeURIComponent(preview.id), { headers: { "X-Telegram-Init-Data": initData } });
-        if (!response.ok) return [key, ""] as const;
-        return [key, URL.createObjectURL(await response.blob())] as const;
-      } catch { return [key, ""] as const; }
-    }));
-    Promise.all(jobs).then((results) => {
-      if (cancelled) { results.forEach(([key, url]) => { if (url && !previewUrls[key]) URL.revokeObjectURL(url); }); return; }
-      setPreviewUrls((current) => ({ ...current, ...Object.fromEntries(results.filter(([, url]) => url)) }));
-    });
+    const jobs = sharedGallery.flatMap((item) => (item.gallery_previews || []).map((preview) => ({
+      key: item.id + ":" + preview.id,
+      url: API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/preview/" + encodeURIComponent(preview.id),
+    }))).filter((job) => !previewUrls[job.key]);
+    let cursor = 0;
+    async function worker() {
+      while (!cancelled) {
+        const job = jobs[cursor++];
+        if (!job) return;
+        try {
+          const response = await fetch(job.url, { headers: { "X-Telegram-Init-Data": initData } });
+          if (!response.ok) continue;
+          const objectUrl = URL.createObjectURL(await response.blob());
+          if (cancelled) { URL.revokeObjectURL(objectUrl); continue; }
+          setPreviewUrls((current) => {
+            if (current[job.key]) { URL.revokeObjectURL(objectUrl); return current; }
+            return { ...current, [job.key]: objectUrl };
+          });
+        } catch { /* Keep the placeholder for an unavailable preview. */ }
+      }
+    }
+    void Promise.all(Array.from({ length: Math.min(6, jobs.length) }, () => worker()));
     return () => { cancelled = true; };
-  }, [sharedGallery, initData, tab]);
+  }, [sharedGallery, initData, tab, previewUrls]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
