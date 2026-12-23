@@ -186,7 +186,18 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         state.setdefault("media_notice", {})
         state.setdefault("profiles", {})
         state.setdefault("profile_setup", {})
-        return int(pinned["message_id"]), state
+        message_id = int(pinned["message_id"])
+        # Losslessly migrate every legacy inline submission list before any
+        # later write can hit Telegram's single-message state-size ceiling.
+        legacy = [
+            challenge for challenge in state.get("challenges", [])
+            if challenge.get("submissions") and not challenge.get("submission_manifest_file_id")
+        ]
+        if legacy:
+            for challenge in legacy:
+                await _persist_submissions(challenge, list(challenge.get("submissions", [])))
+            await write_app_state(message_id, state)
+        return message_id, state
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
 
