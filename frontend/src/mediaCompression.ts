@@ -50,3 +50,120 @@ export async function optimizeImageUpload(file: File): Promise<File> {
     bitmap?.close();
   }
 }
+
+
+const VIDEO_COMPRESS_THRESHOLD = 12 * 1024 * 1024;
+const VIDEO_TARGET_BYTES = 42 * 1024 * 1024;
+const VIDEO_MAX_EDGE = 1280;
+
+/**
+ * Re-encode large videos in the browser so the original never has to be sent
+ * to the API. Uses native MediaRecorder codecs; if the browser cannot safely
+ * capture/re-encode the video, it returns the original file instead.
+ */
+export async function optimizeVideoUpload(file: File): Promise<File> {
+  if (!file.type.startsWith("video/") || file.size <= VIDEO_COMPRESS_THRESHOLD) return file;
+  if (typeof document === "undefined" || typeof MediaRecorder === "undefined") return file;
+
+  const inputUrl = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  video.playsInline = true;
+  video.muted = true;
+  video.src = inputUrl;
+
+  let sourceStream: MediaStream | undefined;
+  let canvasStream: MediaStream | undefined;
+  let recorder: MediaRecorder | undefined;
+  let animationFrame = 0;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error("This video format could not be opened for compression."));
+    });
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    if (!duration || !video.videoWidth || !video.videoHeight) return file;
+
+    const scale = Math.min(1, VIDEO_MAX_EDGE / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(2, Math.round(video.videoWidth * scale / 2) * 2);
+    canvas.height = Math.max(2, Math.round(video.videoHeight * scale / 2) * 2);
+    const context = canvas.getContext("2d");
+    if (!context || typeof canvas.captureStream !== "function" || typeof video.captureStream !== "function") return file;
+
+    sourceStream = video.captureStream();
+    canvasStream = canvas.captureStream(24);
+    const tracks = [
+      ...canvasStream.getVideoTracks(),
+      ...sourceStream.getAudioTracks(),
+    ];
+    if (!tracks.some((track) => track.kind === "video")) return file;
+    const combined = new MediaStream(tracks);
+
+    const estimatedVideoBitrate = Math.floor((VIDEO_TARGET_BYTES * 8) / duration) - 96_000;
+    const videoBitsPerSecond = Math.max(350_000, Math.min(1_500_000, estimatedVideoBitrate));
+    const mimeCandidates = [
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm",
+      "video/mp4",
+    ];
+    const mimeType = mimeCandidates.find((candidate) => MediaRecorder.isTypeSupported(candidate));
+    if (!mimeType) return file;
+
+    const chunks: BlobPart[] = [];
+    const output = await new Promise<Blob>((resolve, reject) => {
+      try {
+        recorder = new MediaRecorder(combined, {
+          mimeType,
+          videoBitsPerSecond,
+          audioBitsPerSecond: 96_000,
+        });
+      } catch {
+        reject(new Error("This browser does not support video compression."));
+        return;
+      }
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data);
+      };
+      recorder.onerror = () => reject(new Error("Video compression failed."));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder?.mimeType || mimeType }));
+
+      const drawFrame = () => {
+        if (video.paused || video.ended) return;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        animationFrame = requestAnimationFrame(drawFrame);
+      };
+
+      recorder.start(1000);
+      video.onended = () => {
+        if (recorder?.state === "recording") recorder.stop();
+      };
+      video.play().then(() => {
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        animationFrame = requestAnimationFrame(drawFrame);
+      }).catch(reject);
+    });
+
+    if (!output.size || output.size >= file.size) return file;
+    const extension = output.type.includes("mp4") ? "mp4" : "webm";
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "video";
+    return new File([output], baseName + "-compressed." + extension, {
+      type: output.type || "video/webm",
+      lastModified: file.lastModified,
+    });
+  } catch {
+    // Keep the original if the browser codec or capture API is unavailable.
+    return file;
+  } finally {
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    if (recorder?.state === "recording") recorder.stop();
+    sourceStream?.getTracks().forEach((track) => track.stop());
+    canvasStream?.getTracks().forEach((track) => track.stop());
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(inputUrl);
+  }
+}
