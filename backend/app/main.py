@@ -638,6 +638,10 @@ async def _persist_submissions(challenge: dict[str, Any], submissions: list[dict
     file_id = await _store_submission_manifest(str(challenge["id"]), submissions)
     challenge["submission_manifest_file_id"] = file_id
     challenge["submission_count"] = len(submissions)
+    challenge["pending_user_ids"] = [
+        str(item.get("user_id")) for item in submissions
+        if item.get("status") == "awaiting_review"
+    ]
     challenge["submissions"] = []
 
 
@@ -1138,6 +1142,42 @@ async def telegram_webhook(
     if text_value:
         await _handle_text_message(message, user_id, chat_id, text_value)
     return {"ok": True}
+
+
+@app.get("/api/v1/challenges", tags=["challenges"])
+async def list_challenges(
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    """Return challenge cards without reading any submission archives or media."""
+    user = await require_member(init_data)
+    user_id = str(user["id"])
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenges = []
+        for challenge in state.get("challenges", []):
+            targets = challenge.get("targets", [])
+            if user_id not in targets:
+                continue
+            legacy_submissions = challenge.get("submissions", [])
+            pending_users = challenge.get("pending_user_ids")
+            if not isinstance(pending_users, list):
+                pending_users = [
+                    item.get("user_id") for item in legacy_submissions
+                    if item.get("status") == "awaiting_review"
+                ]
+            challenges.append({
+                "id": challenge.get("id"),
+                "kind": challenge.get("kind"),
+                "title": challenge.get("title"),
+                "prompt": challenge.get("prompt"),
+                "reward": challenge.get("reward"),
+                "level": challenge.get("level"),
+                "status": challenge.get("status"),
+                "targets": targets,
+                "submission_count": int(challenge.get("submission_count", len(legacy_submissions))),
+                "own_pending": user_id in pending_users,
+            })
+    return {"challenges": challenges}
 
 
 @app.get("/api/v1/gallery", tags=["gallery"])
