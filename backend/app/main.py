@@ -996,7 +996,7 @@ async def get_gallery(
                         "index": index,
                         "media_type": item.get("media_type", "document"),
                         "filename": item.get("filename", "submission"),
-                    } for index, item in enumerate(media) if item.get("file_id")],
+                    } for index, item in enumerate(media) if item.get("file_id") or item.get("chunks")],
                 })
             challenges.append({
                 "id": challenge.get("id"),
@@ -1146,23 +1146,18 @@ async def get_gallery_media(
         if not submission:
             raise HTTPException(status_code=404, detail="Submission not found.")
         media = _submission_media(submission)
-        if media_index < 0 or media_index >= len(media) or not media[media_index].get("file_id"):
+        if media_index < 0 or media_index >= len(media):
             raise HTTPException(status_code=404, detail="Media not found.")
         item = media[media_index]
-        file_id = item["file_id"]
+        if not item.get("file_id") and not item.get("chunks"):
+            raise HTTPException(status_code=404, detail="Media not found.")
         media_type = item.get("media_type", "application/octet-stream")
-    file_info = await telegram_call("getFile", data={"file_id": file_id})
-    file_path = file_info.get("file_path")
-    if not file_path:
-        raise HTTPException(status_code=502, detail="Telegram did not return a file path.")
-    async with httpx.AsyncClient(timeout=60) as client:
-        response = await client.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}")
-    response.raise_for_status()
+    content = await _download_stored_record(item)
     content_type = item.get("mime_type") or {
         "photo": "image/jpeg", "video": "video/mp4", "voice": "audio/ogg",
         "audio": "audio/mpeg", "video_note": "video/mp4",
     }.get(media_type, "application/octet-stream")
-    return Response(content=response.content, media_type=content_type, headers={"Cache-Control": "private, no-store"})
+    return Response(content=content, media_type=content_type, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/review", tags=["gallery"])
@@ -1244,28 +1239,26 @@ async def submit_challenge_media(
         raise HTTPException(status_code=503, detail="OurWorld Files is not configured.")
     if not files or len(files) > 10:
         raise HTTPException(status_code=400, detail="Select between 1 and 10 media files.")
-    uploads: list[tuple[str, bytes, str, str, str, str]] = []
+    uploads: list[tuple[str, str, str, bytes]] = []
     total_size = 0
     for upload in files:
         content = await upload.read(MAX_UPLOAD_BYTES + 1)
         if not content or len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Each file must be between 1 byte and 20 MB.")
+            raise HTTPException(status_code=413, detail="Each file must be between 1 byte and 50 MB.")
         total_size += len(content)
-        if total_size > 40 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="The combined upload must be 40 MB or less.")
+        if total_size > MAX_TOTAL_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="The combined upload must be 80 MB or less.")
         mime_type = upload.content_type or "application/octet-stream"
-        if mime_type.startswith("image/") and len(content) <= 10 * 1024 * 1024:
-            method, field, media_type = "sendPhoto", "photo", "photo"
-        elif mime_type.startswith("image/"):
-            method, field, media_type = "sendDocument", "document", "photo"
+        if mime_type.startswith("image/"):
+            media_type = "photo"
         elif mime_type.startswith("video/"):
-            method, field, media_type = "sendVideo", "video", "video"
+            media_type = "video"
         elif mime_type.startswith("audio/"):
-            method, field, media_type = "sendAudio", "audio", "audio"
+            media_type = "audio"
         else:
-            method, field, media_type = "sendDocument", "document", "document"
-        filename = (upload.filename or "challenge-upload").replace("\\\\", "_").replace("/", "_")[:180]
-        uploads.append((method, field, media_type, filename, mime_type, content))
+            media_type = "document"
+        filename = (upload.filename or "challenge-upload").replace("/", "_")[:180]
+        uploads.append((media_type, filename, mime_type, content))
     async with STATE_LOCK:
         state_message_id, state = await read_app_state()
         challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
@@ -1276,24 +1269,12 @@ async def submit_challenge_media(
         if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
             raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
         stored_messages = []
-        for method, field, media_type, filename, mime_type, content in uploads:
-            stored = await telegram_call(method, data={
-                "chat_id": STORAGE_CHAT_ID,
-                "caption": f"OurWorld challenge · {challenge['title']} · {user_id}",
-            }, files={field: (filename, content, mime_type)})
-            telegram_media = stored.get(field)
-            if media_type == "photo" and isinstance(telegram_media, list) and telegram_media:
-                file_id = telegram_media[-1].get("file_id")
-            elif isinstance(telegram_media, dict):
-                file_id = telegram_media.get("file_id")
-            else:
-                file_id = None
-            if not file_id:
-                raise HTTPException(status_code=502, detail="Telegram did not return a media file identifier.")
-            stored_messages.append({
-                "message_id": stored["message_id"], "file_id": file_id,
-                "media_type": media_type, "filename": filename, "mime_type": mime_type,
-            })
+        for media_type, filename, mime_type, content in uploads:
+            stored = await _store_upload_record(
+                filename, mime_type, content, media_type,
+                f"OurWorld challenge · {challenge['title']} · {user_id}",
+            )
+            stored_messages.append(stored)
         submission = {
             "id": uuid4().hex[:8], "user_id": user_id,
             "storage_message_ids": [item["message_id"] for item in stored_messages],
@@ -1343,28 +1324,26 @@ async def upload_file(
         raise HTTPException(status_code=503, detail="Telegram storage channels are not configured.")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if not content or len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Files must be between 1 byte and 20 MB.")
-    filename = (file.filename or "upload.bin").replace("\\", "_").replace("/", "_")[:180]
-    result = await telegram_call(
-        "sendDocument",
-        data={"chat_id": STORAGE_CHAT_ID, "caption": f"OurWorld file · {filename}"},
-        files={"document": (filename, content, file.content_type or "application/octet-stream")},
-    )
-    document = result.get("document") or {}
+        raise HTTPException(status_code=413, detail="Files must be between 1 byte and 50 MB.")
+    filename = (file.filename or "upload.bin").replace("/", "_")[:180]
+    mime_type = file.content_type or "application/octet-stream"
+    stored = await _store_upload_record(filename, mime_type, content, "document", f"OurWorld file · {filename}")
     async with STATE_LOCK:
-        message_id, records = await read_file_index()
+        message_id, state = await read_app_state()
+        records = state.get("files", [])
         if len(records) >= MAX_INDEX_ITEMS:
             raise HTTPException(status_code=507, detail="File index is full; archive entries before adding more.")
         record = {
             "id": str(uuid4()), "name": filename, "size": len(content),
-            "mime_type": file.content_type or "application/octet-stream",
-            "file_id": document.get("file_id"), "storage_message_id": result["message_id"],
+            "mime_type": mime_type, "file_id": stored.get("file_id"),
+            "chunks": stored.get("chunks"), "storage_message_id": stored.get("message_id"),
             "uploaded_by": str(user["id"]), "created_at": datetime.now(timezone.utc).isoformat(),
             "deleted": False,
         }
         records.append(record)
-        await write_file_index(message_id, records)
-    return {key: value for key, value in record.items() if key != "file_id"}
+        state["files"] = records
+        await write_app_state(message_id, state)
+    return {key: value for key, value in record.items() if key not in {"file_id", "chunks"}}
 
 
 @app.get("/api/v1/files", tags=["files"])
@@ -1373,7 +1352,7 @@ async def list_files(init_data: str = Header(default="", alias="X-Telegram-Init-
     async with STATE_LOCK:
         _, records = await read_file_index()
         visible_records = [item for item in records if not item.get("deleted")]
-    return {"files": [{key: value for key, value in item.items() if key != "file_id"}
+    return {"files": [{key: value for key, value in item.items() if key not in {"file_id", "chunks"}}
                       for item in visible_records]}
 
 
@@ -1406,17 +1385,11 @@ async def download_file(
     async with STATE_LOCK:
         _, records = await read_file_index()
         record = next((item for item in records if item.get("id") == file_id and not item.get("deleted")), None)
-    if not record or not record.get("file_id"):
+    if not record or (not record.get("file_id") and not record.get("chunks")):
         raise HTTPException(status_code=404, detail="File not found.")
-    file_info = await telegram_call("getFile", data={"file_id": record["file_id"]})
-    file_path = file_info.get("file_path")
-    if not file_path:
-        raise HTTPException(status_code=502, detail="Telegram did not return a file path.")
-    async with httpx.AsyncClient(timeout=60) as client:
-        response = await client.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}")
-    response.raise_for_status()
+    content = await _download_stored_record(record)
     return Response(
-        content=response.content,
+        content=content,
         media_type=record.get("mime_type") or "application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{record["name"]}"'},
     )
