@@ -41,7 +41,7 @@ def test_media_type_detection(key, expected):
     assert kind == expected
 
 
-def test_review_is_routed_to_submission_specific_reviewer(monkeypatch):
+def test_telegram_review_callback_directs_reviewer_to_miniapp(monkeypatch):
     state = {
         "schema": 2, "files": [], "balances": {}, "ledger": [], "selected": {}, "drafts": {},
         "challenges": [{
@@ -53,18 +53,13 @@ def test_review_is_routed_to_submission_specific_reviewer(monkeypatch):
         }],
     }
     calls = []
-    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
-
     async def read_state():
         return 1, state
-
     async def write_state(message_id, new_state):
         return None
-
     async def telegram_call(method, *, data=None, **kwargs):
         calls.append((method, data))
         return {}
-
     monkeypatch.setattr(main, "read_app_state", read_state)
     monkeypatch.setattr(main, "write_app_state", write_state)
     monkeypatch.setattr(main, "telegram_call", telegram_call)
@@ -74,9 +69,8 @@ def test_review_is_routed_to_submission_specific_reviewer(monkeypatch):
         "data": "ow:approve:challenge1:submit01",
     }))
 
-    assert state["balances"]["101"] == 40
-    assert state["challenges"][0]["submissions"][0]["status"] == "approved"
-    assert any(method == "sendMessage" and data["chat_id"] == "101" for method, data in calls)
+    assert state["challenges"][0]["submissions"][0]["status"] == "awaiting_review"
+    assert any(method == "answerCallbackQuery" and "Mini App" in data["text"] for method, data in calls)
 
 
 def test_custom_challenge_flow_charges_150_percent(monkeypatch):
@@ -123,29 +117,18 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
     assert not state["drafts"]
 
 
-def test_submission_history_command_lists_own_items(monkeypatch):
-    state = {
-        "challenges": [{
-            "title": "Voice dare",
-            "submissions": [{"user_id": "101", "media_type": "voice", "status": "awaiting_review"}],
-        }],
-    }
+def test_submission_history_command_opens_private_miniapp_gallery(monkeypatch):
     sent = []
-
-    async def read_state():
-        return 1, state
-
     async def telegram_call(method, *, data=None, **kwargs):
         sent.append(data)
         return {}
-
-    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "WEBAPP_URL", "https://ourworld-web.onrender.com")
     monkeypatch.setattr(main, "telegram_call", telegram_call)
 
-    asyncio.run(main._handle_text_message({}, "101", 101, "📩 My submissions"))
+    asyncio.run(main._handle_text_message({}, "101", 101, "/submissions"))
 
-    assert "Voice dare" in sent[0]["text"]
-    assert "awaiting_review" in sent[0]["text"]
+    assert "OurWorld Mini App" in sent[0]["text"]
+    assert "web_app" in sent[0]["reply_markup"]
 
 
 def test_member_ids_returns_stable_invited_members(monkeypatch):
@@ -154,67 +137,28 @@ def test_member_ids_returns_stable_invited_members(monkeypatch):
     assert main._other_member("101") == "202"
 
 
-def test_system_challenge_reply_button_creates_shared_challenge(monkeypatch):
-    state = {
-        "schema": 2, "files": [], "challenges": [], "balances": {},
-        "ledger": [], "selected": {}, "drafts": {},
-    }
+def test_retired_random_system_challenge_command_explains_retirement(monkeypatch):
     sent = []
-    delivered = []
-    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
-
-    async def read_state():
-        return 1, state
-
-    async def write_state(message_id, new_state):
-        return None
-
     async def telegram_call(method, *, data=None, **kwargs):
-        sent.append((method, data))
+        sent.append(data)
         return {}
-
-    async def send_challenge(challenge):
-        delivered.append(challenge)
-
-    monkeypatch.setattr(main, "read_app_state", read_state)
-    monkeypatch.setattr(main, "write_app_state", write_state)
     monkeypatch.setattr(main, "telegram_call", telegram_call)
-    monkeypatch.setattr(main, "_send_challenge", send_challenge)
 
-    asyncio.run(main._handle_text_message({}, "101", 101, "🎲 System challenge"))
+    asyncio.run(main._handle_text_message({}, "101", 101, "/systemchallenge"))
 
-    assert len(state["challenges"]) == 1
-    assert state["challenges"][0]["targets"] == ["101", "202"]
-    assert delivered[0]["id"] == state["challenges"][0]["id"]
-    assert any(method == "sendMessage" for method, _ in sent)
+    assert "retired" in sent[0]["text"].lower()
 
 
-def test_personal_system_challenge_command_works(monkeypatch):
-    state = {
-        "schema": 2, "files": [], "challenges": [], "balances": {},
-        "ledger": [], "selected": {}, "drafts": {},
-    }
-    delivered = []
-    monkeypatch.setattr(main, "ALLOWED_USERS", {"101", "202"})
-
-    async def read_state():
-        return 1, state
-
-    async def write_state(message_id, new_state):
-        return None
-
-    async def send_challenge(challenge):
-        delivered.append(challenge)
-
-    monkeypatch.setattr(main, "read_app_state", read_state)
-    monkeypatch.setattr(main, "write_app_state", write_state)
-    monkeypatch.setattr(main, "_send_challenge", send_challenge)
+def test_personal_random_system_challenge_command_is_retired(monkeypatch):
+    sent = []
+    async def telegram_call(method, *, data=None, **kwargs):
+        sent.append(data)
+        return {}
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
 
     asyncio.run(main._handle_text_message({}, "101", 101, "/systemchallenge me"))
 
-    assert len(delivered) == 1
-    assert delivered[0]["targets"] == ["101"]
-    assert delivered[0]["reviewers"]["101"] == "101"
+    assert "retired" in sent[0]["text"].lower()
 
 
 def test_system_challenge_deck_is_actionable_and_home_accessible():
