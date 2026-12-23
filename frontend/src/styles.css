@@ -55,3 +55,10 @@
 .media-thumb>img{display:block;width:100%;height:100%;object-fit:cover}
 .media-play-overlay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:#08090ebd;border:1px solid #ffffff88;color:#fff;font-size:17px;padding-left:3px}
 @media(max-width:560px){.media-thumb{height:150px}}
+
+
+.gallery-challenge{margin:14px 0;padding:14px;border:1px solid #ffffff14;border-radius:14px;background:#11121b}
+.gallery-challenge-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.gallery-challenge-heading h2{margin:3px 0 5px}
+.gallery-challenge-heading .secondary-button{flex:0 0 auto}
+@media(max-width:560px){.gallery-challenge-heading{align-items:flex-start;flex-direction:column}.gallery-challenge-heading .secondary-button{width:100%}}
