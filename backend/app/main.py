@@ -18,7 +18,7 @@ import httpx
 from fastapi import Body, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 import imageio_ffmpeg
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -497,8 +497,7 @@ CHALLENGE_DECK: list[dict[str, Any]] = [
         "title": "Ten-second goodnight video", "category": "private_media", "level": "Private", "reward": 25,
         "prompt": "AT HOME · VIDEO. Before bed, record a 10–15 second goodnight clip: say your partner's name, share one thing you appreciated today, and end with a gesture you choose. Completion: submit one 10–15 second video."
     },
-    {
-        "title": "A little more daring", "category": "private_media", "level": "Bold", "reward": 55,
+    {        "title": "A little more daring", "category": "private_media", "level": "Bold", "reward": 55,
         "prompt": "AT HOME · PHOTO. Choose a private photo style that feels a little bolder than your usual one: dramatic lighting, a confident pose, a favourite outfit, or a close crop. Take 2 versions and send only the one(s) you freely choose. Completion: submit at least one photo. No nudity or specific body exposure is required."
     },
     {
@@ -601,6 +600,21 @@ def _encode_gallery_webp(image: Image.Image) -> bytes | None:
             if 0 < len(content) <= 32 * 1024:
                 return content
     return None
+
+
+def _fallback_gallery_thumbnail(media_type: str, mime_type: str, filename: str = "") -> bytes:
+    """Create a tiny tile when Telegram media cannot be decoded."""
+    label = (media_type or mime_type or "file").replace("/", " ").replace("_", " ").upper()
+    if filename and "." in filename:
+        label = filename.rsplit(".", 1)[-1][:8].upper()
+    image = Image.new("RGB", (128, 128), (37, 42, 52))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((13, 13, 115, 115), radius=14, fill=(54, 62, 76))
+    draw.text((64, 54), "MEDIA", fill=(245, 247, 250), anchor="mm")
+    draw.text((64, 77), label[:14], fill=(190, 200, 215), anchor="mm")
+    output = BytesIO()
+    image.save(output, format="WEBP", quality=42, method=4)
+    return output.getvalue()
 
 
 def _create_gallery_thumbnail(content: bytes, media_type: str, mime_type: str) -> bytes | None:
@@ -997,8 +1011,7 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             state.setdefault("system_drafts", {})[user_id] = {"step": "title"}
             await write_app_state(state_message_id, state)
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Create two separate system challenges. First you will create the one assigned only to you, then a different one assigned only to the other participant. Each has its own title, instructions and reward. Use /cancel to stop."})
-        return
-    if command_text == "/create":
+        return    if command_text == "/create":
         async with STATE_LOCK:
             state_message_id, state = await read_app_state()
             state.setdefault("drafts", {})[user_id] = {"step": "title"}
@@ -1441,21 +1454,30 @@ async def backfill_gallery_previews(
                                 str(media.get("media_type", "document")),
                                 str(media.get("mime_type", "application/octet-stream")),
                             )
-                            if preview_bytes:
-                                thumbnail_id = await _store_thumbnail(
-                                    preview_bytes,
-                                    f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
-                                )
-                                media["thumbnail_file_id"] = thumbnail_id
-                                media["thumbnail_mime_type"] = "image/webp"
-                                media["thumbnail_size"] = len(preview_bytes)
-                                generated += 1
-                                media_changed = True
-                            else:
-                                skipped += 1
                         except Exception as exc:
-                            print(f"Historical preview skipped: {type(exc).__name__}")
-                            skipped += 1
+                            print(f"Historical preview source unavailable: {type(exc).__name__}")
+                            preview_bytes = None
+                        if not preview_bytes:
+                            # Preserve a gallery tile for animated stickers, unsupported
+                            # formats, and Telegram files that are no longer downloadable.
+                            preview_bytes = await asyncio.to_thread(
+                                _fallback_gallery_thumbnail,
+                                str(media.get("media_type", "document")),
+                                str(media.get("mime_type", "application/octet-stream")),
+                                str(media.get("filename", "")),
+                            )
+                            media["thumbnail_fallback"] = True
+                        else:
+                            media["thumbnail_fallback"] = False
+                        thumbnail_id = await _store_thumbnail(
+                            preview_bytes,
+                            f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
+                        )
+                        media["thumbnail_file_id"] = thumbnail_id
+                        media["thumbnail_mime_type"] = "image/webp"
+                        media["thumbnail_size"] = len(preview_bytes)
+                        generated += 1
+                        media_changed = True
                     if thumbnail_id:
                         exists = any(
                             (item.get("submission_id") == submission_id
@@ -1476,10 +1498,6 @@ async def backfill_gallery_previews(
                                 ),
                             })
                             media_changed = True
-                    else:
-                        # Unsupported media types remain untouched and can be retried
-                        # if a future preview decoder is added.
-                        continue
                     challenge_changed = challenge_changed or media_changed
                 if has_more:
                     break
@@ -1498,7 +1516,6 @@ async def backfill_gallery_previews(
         "next_offset": next_offset,
         "has_more": has_more,
     }
-
 
 @app.get("/api/v1/admin/dashboard", tags=["admin"])
 async def admin_dashboard(
