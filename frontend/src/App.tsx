@@ -135,6 +135,7 @@ export default function App() {
 
   async function loadGallery() {
     if (!initData || !API_BASE) return;
+    setLoading(true);
     try {
       const response = await fetch(API_BASE + "/api/v1/gallery", { headers: { "X-Telegram-Init-Data": initData } });
       const payload = await response.json();
@@ -143,7 +144,7 @@ export default function App() {
       setGalleryMessage("");
     } catch (error) {
       setGalleryMessage(error instanceof Error ? error.message : "Could not load gallery.");
-    }
+    } finally { setLoading(false); }
   }
 
   async function loadGalleryChallenge(challengeIdToLoad: string) {
@@ -214,9 +215,9 @@ export default function App() {
     window.Telegram?.WebApp?.expand?.();
     // The media-submission screen needs only the selected challenge details.
     // Do not load the entire gallery and all stored media in the background.
-    if (!challengeId || submissionId) void loadChallenges();
+    if (!challengeId && tab === "challenges") void loadChallenges();
     if (adminMode) void loadAdmin();
-  }, [initData, adminMode, challengeId, submissionId]);
+  }, [initData, adminMode, challengeId, tab]);
 
   useEffect(() => {
     if (tab === "gallery" && !challengeId && !submissionId) void loadGallery();
@@ -417,7 +418,8 @@ export default function App() {
     </section>}
     {tab === "gallery" && <section className="gallery-section">
       <div className="section-heading"><div><p className="eyebrow">VISIBLE TO BOTH PARTICIPANTS</p><h1>Shared gallery</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
-      {!sharedGallery.length && <p className="empty-state">No shared challenges yet.</p>}
+      {loading && !sharedGallery.length && <p className="muted">Loading shared gallery…</p>}
+      {!loading && !sharedGallery.length && <p className="empty-state">No shared challenges yet.</p>}
       {sharedGallery.map((item) => {
         const expanded = expandedGalleryId === item.id;
         const submissions = item.submissions || [];
