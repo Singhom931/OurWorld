@@ -26,6 +26,7 @@ type Challenge = {
   created_at?: string;
   submissions: Submission[];
 };
+type ChallengeCard = Omit<Challenge, "submissions"> & { submission_count: number; own_pending: boolean };
 type GalleryPayload = { challenges: Challenge[]; gallery?: Challenge[] };
 type AdminPayload = { members: { user_id: string; balance: number }[]; challenges: Challenge[]; ledger: { user_id: string; delta: number; reason: string; at: string }[] };
 type MediaUrls = Record<string, string>;
@@ -97,7 +98,7 @@ export default function App() {
   const initData = window.Telegram?.WebApp?.initData || "";
   const userId = currentTelegramUserId(initData);
   const [tab, setTab] = useState<"challenges" | "gallery">(submissionId || params.get("view") === "gallery" ? "gallery" : "challenges");
-  const [gallery, setGallery] = useState<Challenge[]>([]);
+  const [gallery, setGallery] = useState<ChallengeCard[]>([]);
   const [sharedGallery, setSharedGallery] = useState<Challenge[]>([]);
   const [adminData, setAdminData] = useState<AdminPayload | null>(null);
   const [adminMessage, setAdminMessage] = useState("");
@@ -114,19 +115,45 @@ export default function App() {
   const [reviewBusy, setReviewBusy] = useState("");
   const [reviewMessage, setReviewMessage] = useState("");
 
-  async function loadGallery() {
+  async function loadChallenges() {
     if (!initData || !API_BASE) return;
     setLoading(true);
+    try {
+      const response = await fetch(API_BASE + "/api/v1/challenges", { headers: { "X-Telegram-Init-Data": initData } });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Could not load challenges.");
+      setGallery((payload.challenges || []) as ChallengeCard[]);
+      setGalleryMessage("");
+    } catch (error) {
+      setGalleryMessage(error instanceof Error ? error.message : "Could not load challenges.");
+    } finally { setLoading(false); }
+  }
+
+  async function loadGallery() {
+    if (!initData || !API_BASE) return;
     try {
       const response = await fetch(API_BASE + "/api/v1/gallery", { headers: { "X-Telegram-Init-Data": initData } });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail || "Could not load the shared gallery.");
-      setGallery((payload as GalleryPayload).challenges || []);
       setSharedGallery((payload as GalleryPayload).gallery || (payload as GalleryPayload).challenges || []);
       setGalleryMessage("");
     } catch (error) {
       setGalleryMessage(error instanceof Error ? error.message : "Could not load gallery.");
-    } finally { setLoading(false); }
+    }
+  }
+
+  async function loadMedia(item: Challenge, submission: Submission, media: MediaRef) {
+    const key = mediaKey(item.id, submission.id, media.index);
+    if (mediaUrls[key]) return;
+    const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index;
+    try {
+      const response = await fetch(url, { headers: { "X-Telegram-Init-Data": initData } });
+      if (!response.ok) throw new Error("Media could not be loaded.");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      setMediaUrls((current) => ({ ...current, [key]: objectUrl }));
+    } catch (error) {
+      setGalleryMessage(error instanceof Error ? error.message : "Media could not be loaded.");
+    }
   }
 
   async function loadAdmin() {
@@ -156,7 +183,6 @@ export default function App() {
       if (!response.ok) throw new Error(payload.detail || "Admin action failed.");
       setAdminMessage("Saved successfully.");
       await loadAdmin();
-      await loadGallery();
     } catch (error) {
       setAdminMessage(error instanceof Error ? error.message : "Admin action failed.");
     } finally { setAdminBusy(""); }
@@ -167,35 +193,13 @@ export default function App() {
     window.Telegram?.WebApp?.expand?.();
     // The media-submission screen needs only the selected challenge details.
     // Do not load the entire gallery and all stored media in the background.
-    if (!challengeId || submissionId) void loadGallery();
+    if (!challengeId || submissionId) void loadChallenges();
     if (adminMode) void loadAdmin();
   }, [initData, adminMode, challengeId, submissionId]);
 
   useEffect(() => {
-    // Fetch media only while the gallery is visible. In particular, never
-    // download every historical attachment while opening a submit-media page.
-    if (tab !== "gallery" || !initData || !API_BASE || !sharedGallery.length) return;
-    let cancelled = false;
-    const created: string[] = [];
-    const jobs = sharedGallery.flatMap((item) => item.submissions.flatMap((submission) =>
-      submission.media.map((media) => {
-        const key = mediaKey(item.id, submission.id, media.index);
-        const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index;
-        return fetch(url, { headers: { "X-Telegram-Init-Data": initData } })
-          .then(async (response) => {
-            if (!response.ok) return [key, ""] as const;
-            const objectUrl = URL.createObjectURL(await response.blob());
-            created.push(objectUrl);
-            return [key, objectUrl] as const;
-          })
-          .catch(() => [key, ""] as const);
-      })
-    ));
-    Promise.all(jobs).then((entries) => {
-      if (!cancelled) setMediaUrls(Object.fromEntries(entries.filter((entry) => entry[1])));
-    });
-    return () => { cancelled = true; created.forEach((url) => URL.revokeObjectURL(url)); };
-  }, [sharedGallery, initData, tab]);
+    if (tab === "gallery" && !challengeId && !submissionId) void loadGallery();
+  }, [tab, initData]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
@@ -263,6 +267,7 @@ export default function App() {
       if (!response.ok) throw new Error(payload.detail || "Review action failed.");
       setReviewMessage(action === "approve" ? "Submission approved." : "Revision requested.");
       await loadGallery();
+      await loadChallenges();
     } catch (error) {
       setReviewMessage(error instanceof Error ? error.message : "Review action failed.");
     } finally { setReviewBusy(""); }
@@ -274,7 +279,7 @@ export default function App() {
         <div><a className="wordmark" href="/">OURWORLD</a><p>Administrator workspace</p></div>
         <span className="private-label">ADMIN ONLY</span>
       </header>
-      <div className="section-heading"><div><p className="eyebrow">CONTROL CENTRE</p><h1>Admin dashboard</h1></div><button className="refresh-button" onClick={() => { void loadAdmin(); void loadGallery(); }}>↻ Refresh</button></div>
+      <div className="section-heading"><div><p className="eyebrow">CONTROL CENTRE</p><h1>Admin dashboard</h1></div><button className="refresh-button" onClick={() => { void loadAdmin(); }}>↻ Refresh</button></div>
       {adminMessage && <p className="notice">{adminMessage}</p>}
       {!adminData && <p className="muted">{adminBusy === "loading" ? "Loading admin data…" : "Admin data unavailable."}</p>}
       {adminData && <>
@@ -347,17 +352,17 @@ export default function App() {
     {!initData && <p className="notice">Open OurWorld from Telegram to access the shared space.</p>}
     {galleryMessage && <p className="notice">{galleryMessage}</p>}
     {tab === "challenges" && <section className="challenge-list">
-      <div className="section-heading"><div><p className="eyebrow">YOUR SHARED WORLD</p><h1>Challenges</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
+      <div className="section-heading"><div><p className="eyebrow">YOUR SHARED WORLD</p><h1>Challenges</h1></div><button className="refresh-button" onClick={() => void loadChallenges()}>↻ Refresh</button></div>
       {loading && !gallery.length && <p className="muted">Loading challenges…</p>}
       {!loading && !gallery.length && <p className="empty-state">No challenges yet. New challenges will appear here.</p>}
       {gallery.map((item) => {
         const isTarget = item.targets.includes(userId);
-        const ownPending = item.submissions.some((s) => s.user_id === userId && s.status === "awaiting_review");
+        const ownPending = item.own_pending;
         const closed = ["completed", "declined", "withdrawn"].includes(item.status);
         return <article className="challenge-card" key={item.id}>
           <div className="card-top"><span className="kind">{item.kind || "Challenge"}</span><span className={"status status-" + item.status}>{niceStatus(item.status)}</span></div>
           <h2>{item.title}</h2><p className="challenge-prompt">{item.prompt}</p>
-          <div className="card-meta"><span>{item.level || "Custom"}</span><span>{item.reward} points</span><span>{item.submissions.length} submission(s)</span></div>
+          <div className="card-meta"><span>{item.level || "Custom"}</span><span>{item.reward} points</span><span>{item.submission_count} submission(s)</span></div>
           {isTarget && !closed && !ownPending && <a className="primary-button submit-link" href={"?challenge_id=" + encodeURIComponent(item.id)}>Submit media</a>}
           {ownPending && <p className="muted small">Your submission is awaiting review.</p>}
           <button className="subtle-link" onClick={() => setTab("gallery")}>View submissions →</button>
@@ -377,7 +382,11 @@ export default function App() {
             {submission.media.map((media) => {
               const url = mediaUrls[mediaKey(item.id, submission.id, media.index)];
               return <div className="media-tile" key={media.index}>
-                {!url ? <span className="muted">Loading media…</span> :
+                {!url ? <button className="media-load-button" type="button" onClick={() => void loadMedia(item, submission, media)}>
+                  <span className="media-load-icon">{media.media_type === "video" || media.media_type === "video_note" ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>
+                  <span>{media.media_type === "video" || media.media_type === "video_note" ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>
+                  <small>{media.filename || media.media_type}</small>
+                </button> :
                   media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
                   media.media_type === "video" || media.media_type === "video_note" ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
                   media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
