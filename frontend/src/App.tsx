@@ -292,7 +292,7 @@ export default function App() {
     }
     void Promise.all(Array.from({ length: Math.min(6, jobs.length) }, () => worker()));
     return () => { cancelled = true; };
-  }, [sharedGallery, initData, tab, previewUrls]);
+  }, [sharedGallery, initData, tab]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
