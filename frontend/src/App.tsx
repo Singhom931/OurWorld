@@ -264,6 +264,7 @@ export default function App() {
         <p className="eyebrow">YOUR CHALLENGE</p>
         <h1>{challenge?.title || "Submit media"}</h1>
         {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="reward">Reward · {challenge.reward} points</p></> : <p>{challengeMessage || "Loading challenge…"}</p>}
+        {challenge && <p className="muted small">Large photos are optimized automatically. Files and videos up to 50 MB each are supported; select up to 80 MB total per submission. Larger videos are stored in parts and reassembled in the gallery.</p>}
         {challenge && !challengeMessage && <div className="upload-actions">
           <label className="primary-button">{challengeBusy ? "Uploading…" : "Choose from gallery"}
             <input type="file" accept="image/*,video/*,audio/*" multiple disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
