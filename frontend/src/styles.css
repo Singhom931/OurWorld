@@ -74,3 +74,6 @@
 .gallery-preview-strip .secondary-button{min-height:32px;padding:7px 10px;font-size:9px}
 .section-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:560px){.section-actions{justify-content:flex-end}}
+
+.media-loading-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:#08090edb;color:#fff;font-size:11px;font-weight:600;pointer-events:none}
+.media-load-button{position:relative}
