@@ -1459,7 +1459,10 @@ async def backfill_gallery_previews(
                                 "submission_id": submission_id,
                                 "media_index": media_index,
                                 "thumbnail_file_id": thumbnail_id,
-                                "thumbnail_mime_type": media.get("thumbnail_mime_type", "image/jpeg"),
+                                "thumbnail_mime_type": media.get(
+                                    "thumbnail_mime_type",
+                                    "image/webp" if media.get("thumbnail_size") else "image/jpeg",
+                                ),
                             })
                             media_changed = True
                     else:
@@ -1624,7 +1627,10 @@ async def get_gallery_media_thumbnail(
             raise HTTPException(status_code=404, detail="Media not found.")
         item = media[media_index]
         thumbnail_file_id = item.get("thumbnail_file_id")
-        thumbnail_mime_type = item.get("thumbnail_mime_type", "image/jpeg")
+        thumbnail_mime_type = item.get(
+            "thumbnail_mime_type",
+            "image/webp" if item.get("thumbnail_size") else "image/jpeg",
+        )
         if not thumbnail_file_id:
             raise HTTPException(status_code=404, detail="Thumbnail not available.")
     content = await _download_telegram_file(str(thumbnail_file_id))
