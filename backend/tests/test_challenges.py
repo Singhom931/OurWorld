@@ -224,6 +224,25 @@ def test_stored_chunked_media_downloads_and_reassembles_in_order(monkeypatch):
     assert result == b"hello world"
 
 
+def test_photo_upload_retains_small_telegram_thumbnail(monkeypatch):
+    async def fake_telegram_call(method, *, data=None, files=None, **kwargs):
+        assert method == "sendPhoto"
+        return {
+            "message_id": 9,
+            "photo": [
+                {"file_id": "small-preview", "width": 160, "height": 120},
+                {"file_id": "full-photo", "width": 1280, "height": 960},
+            ],
+        }
+
+    monkeypatch.setattr(main, "telegram_call", fake_telegram_call)
+    record = asyncio.run(main._store_upload_record(
+        "photo.jpg", "image/jpeg", b"image-bytes", "photo", "test upload",
+    ))
+    assert record["file_id"] == "full-photo"
+    assert record["thumbnail_file_id"] == "small-preview"
+
+
 def test_large_upload_is_saved_as_telegram_document_chunks(monkeypatch):
     monkeypatch.setattr(main, "TELEGRAM_CHUNK_BYTES", 4)
     calls = []
