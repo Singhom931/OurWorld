@@ -603,7 +603,7 @@ async def _handle_callback(callback: dict[str, Any]) -> None:
                 answer = "Only the assigned participant can submit media."
             elif challenge.get("status") in {"completed", "declined", "withdrawn"}:
                 answer = "This challenge is already closed."
-            elif any(s.get("user_id") == actor and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+            elif any(s.get("user_id") == actor and s.get("status") == "awaiting_review" for s in await _load_submissions(challenge)):
                 answer = "Your submission is already waiting for review."
             else:
                 state.setdefault("selected", {})[actor] = challenge_id
@@ -1074,7 +1074,10 @@ async def admin_dashboard(
                 {"user_id": member, "balance": int(state.get("balances", {}).get(member, 0))}
                 for member in member_ids()
             ],
-            "challenges": state.get("challenges", []),
+            "challenges": [
+                {**challenge, "submissions": await _load_submissions(challenge)}
+                for challenge in state.get("challenges", [])
+            ],
             "ledger": state.get("ledger", [])[-30:],
         }
 
@@ -1093,7 +1096,7 @@ async def admin_delete_challenge(
             raise HTTPException(status_code=404, detail="Challenge not found.")
         media_message_ids = [
             message_id
-            for submission in challenge.get("submissions", [])
+            for submission in await _load_submissions(challenge)
             for message_id in submission.get("storage_message_ids", [])
         ]
         state["challenges"] = [item for item in state.get("challenges", []) if item.get("id") != challenge_id]
