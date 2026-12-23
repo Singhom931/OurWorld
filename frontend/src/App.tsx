@@ -109,6 +109,7 @@ export default function App() {
   const [adminData, setAdminData] = useState<AdminPayload | null>(null);
   const [adminMessage, setAdminMessage] = useState("");
   const [adminBusy, setAdminBusy] = useState("");
+  const [previewBackfillBusy, setPreviewBackfillBusy] = useState(false);
   const [pointUser, setPointUser] = useState("");
   const [pointDelta, setPointDelta] = useState("10");
   const [pointReason, setPointReason] = useState("Admin adjustment");
@@ -194,6 +195,44 @@ export default function App() {
     } catch (error) {
       setAdminMessage(error instanceof Error ? error.message : "Could not load admin dashboard.");
     } finally { setAdminBusy(""); }
+  }
+
+  async function backfillGalleryPreviews() {
+    if (!initData || !API_BASE || previewBackfillBusy) return;
+    setPreviewBackfillBusy(true);
+    setAdminMessage("Preparing historical gallery previews…");
+    let offset = 0;
+    let processed = 0;
+    let generated = 0;
+    let reused = 0;
+    let skipped = 0;
+    try {
+      while (true) {
+        const response = await fetch(API_BASE + "/api/v1/admin/gallery/previews/backfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+          body: JSON.stringify({ offset, limit: 5 }),
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || "Could not generate historical previews.");
+        processed += Number(payload.processed || 0);
+        generated += Number(payload.generated || 0);
+        reused += Number(payload.reused || 0);
+        skipped += Number(payload.skipped || 0);
+        setAdminMessage("Processed " + processed + " media items · generated " + generated + " previews…");
+        if (!payload.has_more) break;
+        const nextOffset = Number(payload.next_offset);
+        if (!Number.isInteger(nextOffset) || nextOffset <= offset) {
+          throw new Error("Preview migration stopped because its continuation cursor did not advance.");
+        }
+        offset = nextOffset;
+      }
+      setAdminMessage("Historical previews complete · " + generated + " generated, " + reused + " existing previews reused, " + skipped + " unsupported or unavailable items skipped.");
+    } catch (error) {
+      setAdminMessage(error instanceof Error ? error.message : "Historical preview generation failed.");
+    } finally {
+      setPreviewBackfillBusy(false);
+    }
   }
 
   async function adminAction(key: string, url: string, method: "DELETE" | "POST", body?: unknown) {
@@ -328,7 +367,7 @@ export default function App() {
         <div><a className="wordmark" href="/">OURWORLD</a><p>Administrator workspace</p></div>
         <span className="private-label">ADMIN ONLY</span>
       </header>
-      <div className="section-heading"><div><p className="eyebrow">CONTROL CENTRE</p><h1>Admin dashboard</h1></div><button className="refresh-button" onClick={() => { void loadAdmin(); }}>↻ Refresh</button></div>
+      <div className="section-heading"><div><p className="eyebrow">CONTROL CENTRE</p><h1>Admin dashboard</h1></div><div className="section-actions"><button className="secondary-button" disabled={previewBackfillBusy || !!adminBusy} onClick={() => void backfillGalleryPreviews()}>{previewBackfillBusy ? "Generating previews…" : "Generate older previews"}</button><button className="refresh-button" onClick={() => { void loadAdmin(); }}>↻ Refresh</button></div></div>
       {adminMessage && <p className="notice">{adminMessage}</p>}
       {!adminData && <p className="muted">{adminBusy === "loading" ? "Loading admin data…" : "Admin data unavailable."}</p>}
       {adminData && <>
