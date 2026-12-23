@@ -374,9 +374,19 @@ def _prune_challenges(state: dict[str, Any]) -> None:
     challenges = state.setdefault("challenges", [])
     terminal = {"completed", "declined", "withdrawn"}
     while len(challenges) >= 5:
-        old_index = next((i for i, item in enumerate(challenges) if item.get("status") in terminal), None)
+        # Never discard a challenge that has current or archived submissions.
+        # Those records remain part of the shared gallery and review history.
+        old_index = next((
+            i for i, item in enumerate(challenges)
+            if item.get("status") in terminal
+            and not item.get("submissions")
+            and not item.get("submission_manifest_file_id")
+        ), None)
         if old_index is None:
-            raise HTTPException(status_code=409, detail="Challenge history is full. Complete an active challenge first.")
+            raise HTTPException(
+                status_code=409,
+                detail="Challenge history is full. Existing submitted challenges are retained to protect their media history.",
+            )
         challenges.pop(old_index)
 
 
