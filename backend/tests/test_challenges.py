@@ -113,6 +113,36 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
     assert not state["drafts"]
 
 
+def test_challenge_list_does_not_load_submission_archives(monkeypatch):
+    state = {"challenges": [
+        {
+            "id": "challenge1", "kind": "system", "title": "Test", "prompt": "Do it",
+            "reward": 20, "status": "active", "targets": ["101", "202"],
+            "submission_count": 4, "pending_user_ids": ["202"],
+            "submission_manifest_file_id": "archive-must-not-be-read",
+        },
+        {"id": "private", "title": "Other", "targets": ["202"], "submissions": []},
+    ]}
+
+    async def read_state():
+        return 1, state
+
+    async def fail_if_archive_is_read(_challenge):
+        raise AssertionError("Challenge list must not read submission archives.")
+
+    async def run():
+        return await main.list_challenges("signed-init-data")
+
+    monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "_load_submissions", fail_if_archive_is_read)
+
+    payload = asyncio.run(run())
+    assert len(payload["challenges"]) == 1
+    assert payload["challenges"][0]["submission_count"] == 4
+    assert payload["challenges"][0]["own_pending"] is False
+
+
 def test_submission_history_command_opens_private_miniapp_gallery(monkeypatch):
     sent = []
     async def telegram_call(method, *, data=None, **kwargs):
