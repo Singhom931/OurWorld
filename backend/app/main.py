@@ -296,7 +296,7 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
 
 
-CHALLENGE_CACHE_TTL_SECONDS = 10.0
+CHALLENGE_CACHE_TTL_SECONDS = 5.0
 _CHALLENGE_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 
 
