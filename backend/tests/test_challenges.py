@@ -252,3 +252,22 @@ def test_stored_chunked_media_downloads_and_reassembles_in_order(monkeypatch):
         ],
     }))
     assert result == b"hello world"
+
+
+def test_large_upload_is_saved_as_telegram_document_chunks(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_CHUNK_BYTES", 4)
+    calls = []
+
+    async def fake_telegram_call(method, *, data=None, files=None, **kwargs):
+        calls.append((method, data, files))
+        index = len(calls)
+        return {"message_id": index, "document": {"file_id": "part-" + str(index)}}
+
+    monkeypatch.setattr(main, "telegram_call", fake_telegram_call)
+    result = asyncio.run(main._store_upload_record(
+        "clip.mp4", "video/mp4", b"abcdefghij", "video", "test upload",
+    ))
+
+    assert [call[0] for call in calls] == ["sendDocument", "sendDocument", "sendDocument"]
+    assert [part["file_id"] for part in result["chunks"]] == ["part-1", "part-2", "part-3"]
+    assert result["size"] == 10
