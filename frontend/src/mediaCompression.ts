@@ -69,11 +69,12 @@ export async function optimizeVideoUpload(file: File): Promise<File> {
   const video = document.createElement("video");
   video.preload = "metadata";
   video.playsInline = true;
-  video.muted = true;
+  video.muted = false;
   video.src = inputUrl;
 
   let sourceStream: MediaStream | undefined;
   let canvasStream: MediaStream | undefined;
+  let audioContext: AudioContext | undefined;
   let recorder: MediaRecorder | undefined;
   let animationFrame = 0;
 
@@ -90,13 +91,23 @@ export async function optimizeVideoUpload(file: File): Promise<File> {
     canvas.width = Math.max(2, Math.round(video.videoWidth * scale / 2) * 2);
     canvas.height = Math.max(2, Math.round(video.videoHeight * scale / 2) * 2);
     const context = canvas.getContext("2d");
-    if (!context || typeof canvas.captureStream !== "function" || typeof video.captureStream !== "function") return file;
+    const captureVideo = video as HTMLVideoElement & { captureStream?: () => MediaStream };
+    if (!context || typeof canvas.captureStream !== "function" || typeof captureVideo.captureStream !== "function") return file;
 
-    sourceStream = video.captureStream();
+    sourceStream = captureVideo.captureStream();
     canvasStream = canvas.captureStream(24);
+    let audioTracks = sourceStream.getAudioTracks();
+    if (typeof AudioContext !== "undefined") {
+      audioContext = new AudioContext();
+      const audioSource = audioContext.createMediaElementSource(video);
+      const audioDestination = audioContext.createMediaStreamDestination();
+      audioSource.connect(audioDestination);
+      await audioContext.resume();
+      audioTracks = audioDestination.stream.getAudioTracks();
+    }
     const tracks = [
       ...canvasStream.getVideoTracks(),
-      ...sourceStream.getAudioTracks(),
+      ...audioTracks,
     ];
     if (!tracks.some((track) => track.kind === "video")) return file;
     const combined = new MediaStream(tracks);
@@ -161,6 +172,7 @@ export async function optimizeVideoUpload(file: File): Promise<File> {
     if (recorder?.state === "recording") recorder.stop();
     sourceStream?.getTracks().forEach((track) => track.stop());
     canvasStream?.getTracks().forEach((track) => track.stop());
+    if (audioContext && audioContext.state !== "closed") await audioContext.close();
     video.pause();
     video.removeAttribute("src");
     video.load();
