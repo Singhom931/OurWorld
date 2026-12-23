@@ -652,12 +652,30 @@ def _create_gallery_thumbnail(content: bytes, media_type: str, mime_type: str) -
 
 
 async def _store_thumbnail(content: bytes, caption: str) -> str:
-    """Store a tiny WebP gallery preview as a Telegram document."""
-    result = await telegram_call("sendDocument", data={"chat_id": STORAGE_CHAT_ID, "caption": caption[:900]},
-        files={"document": ("ourworld-preview.webp", content, "image/webp")}, timeout=60)
-    file_id = (result.get("document") or {}).get("file_id")
+    """Store a tiny JPEG gallery preview as a Telegram photo."""
+    try:
+        with Image.open(BytesIO(content)) as source:
+            output = BytesIO()
+            source.convert("RGB").save(output, format="JPEG", quality=58, optimize=True)
+            jpeg_content = output.getvalue()
+    except Exception as exc:
+        print(f"Gallery thumbnail conversion failed: {type(exc).__name__}")
+        raise HTTPException(status_code=422, detail="Gallery thumbnail could not be encoded.") from None
+
+    result = await telegram_call(
+        "sendPhoto",
+        data={"chat_id": STORAGE_CHAT_ID, "caption": caption[:900]},
+        files={"photo": ("ourworld-preview.jpg", jpeg_content, "image/jpeg")},
+        timeout=60,
+    )
+    photo_sizes = result.get("photo")
+    if not isinstance(photo_sizes, list) or not photo_sizes:
+        print(f"Telegram preview upload returned unexpected fields: {','.join(sorted(result.keys()))}")
+        raise HTTPException(status_code=502, detail="Telegram did not return a photo identifier for the gallery thumbnail.")
+    file_id = next((item.get("file_id") for item in photo_sizes if isinstance(item, dict) and item.get("file_id")), None)
     if not file_id:
-        raise HTTPException(status_code=502, detail="Telegram did not return a thumbnail identifier.")
+        print("Telegram preview upload returned photo sizes without file identifiers.")
+        raise HTTPException(status_code=502, detail="Telegram did not return a photo identifier for the gallery thumbnail.")
     return str(file_id)
 
 
@@ -1476,7 +1494,7 @@ async def backfill_gallery_previews(
                             f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
                         )
                         media["thumbnail_file_id"] = thumbnail_id
-                        media["thumbnail_mime_type"] = "image/webp"
+                        media["thumbnail_mime_type"] = "image/jpeg"
                         media["thumbnail_size"] = len(preview_bytes)
                         generated += 1
                         media_changed = True
