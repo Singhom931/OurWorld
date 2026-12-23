@@ -14,19 +14,14 @@ def test_ledger_tracks_spend_and_refund():
     assert [item["delta"] for item in state["ledger"]] == [-150, 150]
 
 
-def test_prune_removes_terminal_history_before_rejecting():
+def test_prune_challenges_never_discards_history():
     state = {"challenges": [
         {"id": "old", "status": "completed"},
-        *({"id": str(i), "status": "active"} for i in range(4)),
+        *({"id": str(i), "status": "active"} for i in range(20)),
     ]}
     main._prune_challenges(state)
-    assert len(state["challenges"]) == 4
-    assert all(item["id"] != "old" for item in state["challenges"])
-
-    full = {"challenges": [{"status": "active"} for _ in range(5)]}
-    with pytest.raises(main.HTTPException) as exc:
-        main._prune_challenges(full)
-    assert exc.value.status_code == 409
+    assert len(state["challenges"]) == 21
+    assert state["challenges"][0]["id"] == "old"
 
 
 @pytest.mark.parametrize(
@@ -259,3 +254,87 @@ def test_submission_manifest_round_trip_preserves_all_history(monkeypatch):
 
     assert asyncio.run(run()) == records
     assert sent[0][0] == "sendDocument"
+
+
+
+def test_collection_snapshot_round_trip_and_checksum(monkeypatch):
+    monkeypatch.setattr(main, "STORAGE_CHAT_ID", "-100123")
+    monkeypatch.setattr(main, "TELEGRAM_CHUNK_BYTES", 32)
+    stored = {}
+    calls = []
+
+    async def fake_telegram_call(method, *, data=None, files=None, **kwargs):
+        calls.append(method)
+        if method == "sendDocument":
+            file_id = f"file-{len(stored) + 1}"
+            stored[file_id] = files["document"][1]
+            return {"document": {"file_id": file_id}}
+        return {}
+
+    async def fake_download(file_id):
+        return stored[file_id]
+
+    monkeypatch.setattr(main, "telegram_call", fake_telegram_call)
+    monkeypatch.setattr(main, "_download_telegram_file", fake_download)
+    records = [{"id": str(i), "name": "file-" + ("x" * 30), "deleted": False} for i in range(8)]
+
+    async def run():
+        pointer = await main._store_collection_snapshot("files", records)
+        return pointer, await main._load_collection_snapshot("files", pointer)
+
+    pointer, loaded = asyncio.run(run())
+    assert loaded == records
+    assert pointer["count"] == 8
+    assert len(stored) > 2  # data chunks plus a manifest
+    assert calls.count("sendDocument") == len(stored)
+
+
+def test_write_state_keeps_large_collections_out_of_pinned_json(monkeypatch):
+    monkeypatch.setattr(main, "STORAGE_CHAT_ID", "-100123")
+    monkeypatch.setattr(main, "STATE_CHAT_ID", "-100456")
+    monkeypatch.setattr(main, "TELEGRAM_CHUNK_BYTES", 128)
+    stored = {}
+    pinned = {}
+    sequence = 0
+
+    async def fake_telegram_call(method, *, data=None, files=None, **kwargs):
+        nonlocal sequence
+        if method == "sendDocument":
+            sequence += 1
+            file_id = f"file-{sequence}"
+            stored[file_id] = files["document"][1]
+            return {"document": {"file_id": file_id}}
+        if method == "editMessageText":
+            pinned["text"] = data["text"]
+            return {}
+        if method == "getChat":
+            return {"pinned_message": {"message_id": 7, "text": pinned["text"]}}
+        raise AssertionError(method)
+
+    async def fake_download(file_id):
+        return stored[file_id]
+
+    monkeypatch.setattr(main, "telegram_call", fake_telegram_call)
+    monkeypatch.setattr(main, "_download_telegram_file", fake_download)
+    state = {
+        "schema": 2,
+        "files": [{"id": str(i), "name": "large-file-record-" + str(i)} for i in range(80)],
+        "challenges": [{"id": "challenge-" + str(i), "status": "completed"} for i in range(12)],
+        "ledger": [{"user_id": "101", "delta": 1, "reason": "test"} for _ in range(40)],
+        "balances": {"101": 40}, "selected": {}, "drafts": {},
+    }
+
+    async def run():
+        await main.write_app_state(7, state)
+        compact = json.loads(pinned["text"])
+        assert "files" not in compact and "challenges" not in compact and "ledger" not in compact
+        assert set(compact["_collections"]) == {"files", "challenges", "ledger"}
+        message_id, loaded = await main.read_app_state()
+        return message_id, loaded
+
+    message_id, loaded = asyncio.run(run())
+    assert message_id == 7
+    assert loaded["files"] == state["files"]
+    assert loaded["challenges"] == state["challenges"]
+    assert loaded["ledger"] == state["ledger"]
+    assert len(pinned["text"]) < 3900
