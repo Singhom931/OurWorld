@@ -43,6 +43,52 @@ function niceStatus(status: string) {
   return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+function VideoMedia({ src, filename }: { src: string; filename: string }) {
+  const [buffering, setBuffering] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  return <div className="video-player">
+    <video
+      src={src}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={filename || "Submitted video"}
+      onLoadStart={() => { setBuffering(true); setFailed(false); }}
+      onWaiting={() => setBuffering(true)}
+      onStalled={() => setBuffering(true)}
+      onCanPlay={() => setBuffering(false)}
+      onPlaying={() => setBuffering(false)}
+      onPause={() => setBuffering(false)}
+      onError={() => { setBuffering(false); setFailed(true); }}
+    />
+    {buffering && !failed && <span className="video-loading" role="status"><span className="loading-spinner" />Loading video…</span>}
+    {failed && <span className="video-error" role="alert">Video could not be played. Try refreshing the gallery.</span>}
+    <button className="video-expand" type="button" onClick={() => setExpanded(true)} aria-label="Open video in large player">⛶ Expand</button>
+    {expanded && <div className="video-lightbox" role="dialog" aria-modal="true" aria-label="Video player" onClick={() => setExpanded(false)}>
+      <button className="video-close" type="button" onClick={() => setExpanded(false)} aria-label="Close video">✕</button>
+      <div className="video-lightbox-content" onClick={(event) => event.stopPropagation()}>
+        <video
+          src={src}
+          controls
+          autoPlay
+          preload="auto"
+          aria-label={filename || "Submitted video"}
+          onLoadStart={() => setBuffering(true)}
+          onWaiting={() => setBuffering(true)}
+          onStalled={() => setBuffering(true)}
+          onCanPlay={() => setBuffering(false)}
+          onPlaying={() => setBuffering(false)}
+          onError={() => setFailed(true)}
+        />
+        {buffering && !failed && <span className="video-loading large" role="status"><span className="loading-spinner" />Buffering video…</span>}
+        {failed && <span className="video-error">Video could not be played. Try refreshing the gallery.</span>}
+      </div>
+    </div>}
+  </div>;
+}
+
 export default function App() {
   const params = new URLSearchParams(window.location.search);
   const challengeId = params.get("challenge_id") || "";
@@ -326,7 +372,7 @@ export default function App() {
               return <div className="media-tile" key={media.index}>
                 {!url ? <span className="muted">Loading media…</span> :
                   media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
-                  media.media_type === "video" || media.media_type === "video_note" ? <video src={url} controls playsInline /> :
+                  media.media_type === "video" || media.media_type === "video_note" ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
                   media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
                   <a className="file-link" href={url} target="_blank" rel="noreferrer">{media.filename || "Open submitted file"}</a>}
               </div>;
