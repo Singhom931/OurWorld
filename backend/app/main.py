@@ -476,6 +476,47 @@ async def _download_telegram_file(file_id: str) -> bytes:
     return response.content
 
 
+async def _store_submission_manifest(challenge_id: str, submissions: list[dict[str, Any]]) -> str:
+    """Store a complete, immutable submission-history snapshot in Telegram Files."""
+    payload = json.dumps({"schema": 1, "challenge_id": challenge_id, "submissions": submissions},
+                         separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    result = await telegram_call(
+        "sendDocument",
+        data={"chat_id": STORAGE_CHAT_ID, "caption": f"OurWorld submissions · {challenge_id}"},
+        files={"document": (f"submissions-{challenge_id}.json", payload, "application/json")},
+        timeout=120,
+    )
+    file_id = (result.get("document") or {}).get("file_id")
+    if not file_id:
+        raise HTTPException(status_code=502, detail="Telegram did not return the submission archive identifier.")
+    return file_id
+
+
+async def _load_submissions(challenge: dict[str, Any]) -> list[dict[str, Any]]:
+    """Load the archive, or preserve/read legacy inline submissions during migration."""
+    file_id = challenge.get("submission_manifest_file_id")
+    if not file_id:
+        return list(challenge.get("submissions", []))
+    try:
+        payload = json.loads((await _download_telegram_file(str(file_id))).decode("utf-8"))
+        records = payload.get("submissions")
+        if not isinstance(records, list):
+            raise ValueError("invalid submission manifest")
+        return records
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, ValueError) as exc:
+        print(f"Submission archive read failed for {challenge.get('id')}: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="Submission history could not be read; no records were changed.")
+
+
+async def _persist_submissions(challenge: dict[str, Any], submissions: list[dict[str, Any]]) -> None:
+    # Write the new snapshot first. The previous inline data or manifest remains
+    # authoritative unless the small state-pointer update succeeds.
+    file_id = await _store_submission_manifest(str(challenge["id"]), submissions)
+    challenge["submission_manifest_file_id"] = file_id
+    challenge["submission_count"] = len(submissions)
+    challenge["submissions"] = []
+
+
 async def _download_stored_record(record: dict[str, Any]) -> bytes:
     chunks = record.get("chunks")
     if isinstance(chunks, list) and chunks:
@@ -604,7 +645,8 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
                 pass
             await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Open the challenge in OurWorld and use Submit media to upload it privately."})
             return
-        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+        existing_submissions = await _load_submissions(challenge)
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in existing_submissions):
             state.setdefault("selected", {}).pop(user_id, None)
             try:
                 await telegram_call("deleteMessage", data={"chat_id": chat_id, "message_id": message["message_id"]})
@@ -629,8 +671,8 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
             "status": "awaiting_review",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
         }
-        challenge.setdefault("submissions", []).append(submission)
-        challenge["submissions"] = challenge["submissions"][-3:]
+        existing_submissions.append(submission)
+        await _persist_submissions(challenge, existing_submissions)
         challenge["status"] = "awaiting_review"
         state.setdefault("selected", {}).pop(user_id, None)
         reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
@@ -984,7 +1026,8 @@ async def get_gallery(
         challenges = []
         for challenge in state.get("challenges", []):
             submissions = []
-            for submission in challenge.get("submissions", []):
+            archived_submissions = await _load_submissions(challenge)
+            for submission in archived_submissions:
                 media = _submission_media(submission)
                 submissions.append({
                     "id": submission.get("id"),
@@ -1078,12 +1121,14 @@ async def admin_delete_submission(
         challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
         if not challenge:
             raise HTTPException(status_code=404, detail="Challenge not found.")
-        submission = next((item for item in challenge.get("submissions", []) if item.get("id") == submission_id), None)
+        submissions = await _load_submissions(challenge)
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
         if not submission:
             raise HTTPException(status_code=404, detail="Submission not found.")
         media_message_ids = list(submission.get("storage_message_ids", []))
-        challenge["submissions"] = [item for item in challenge.get("submissions", []) if item.get("id") != submission_id]
-        if not challenge["submissions"] and challenge.get("status") in {"awaiting_review", "completed"}:
+        remaining = [item for item in submissions if item.get("id") != submission_id]
+        await _persist_submissions(challenge, remaining)
+        if not remaining and challenge.get("status") in {"awaiting_review", "completed"}:
             challenge["status"] = "active"
         await write_app_state(state_message_id, state)
     deleted_media = 0
@@ -1142,7 +1187,8 @@ async def get_gallery_media(
         challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
         if not challenge:
             raise HTTPException(status_code=404, detail="Challenge not found.")
-        submission = next((item for item in challenge.get("submissions", []) if item.get("id") == submission_id), None)
+        submissions = await _load_submissions(challenge) if challenge else []
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
         if not submission:
             raise HTTPException(status_code=404, detail="Submission not found.")
         media = _submission_media(submission)
@@ -1176,7 +1222,8 @@ async def review_gallery_submission(
     async with STATE_LOCK:
         state_message_id, state = await read_app_state()
         challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
-        submission = next((item for item in challenge.get("submissions", []) if item.get("id") == submission_id), None) if challenge else None
+        submissions = await _load_submissions(challenge) if challenge else []
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
         if not challenge or not submission:
             raise HTTPException(status_code=404, detail="Challenge submission not found.")
         expected = str(challenge.get("reviewers", {}).get(submission.get("user_id"), challenge.get("reviewer_id", "")))
@@ -1189,7 +1236,7 @@ async def review_gallery_submission(
             submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
             _ledger(state, str(submission["user_id"]), int(challenge["reward"]), f"Completed {challenge['title']}")
             if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
-                approved = {s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved"}
+                approved = {s.get("user_id") for s in submissions if s.get("status") == "approved"}
                 challenge["status"] = "completed" if all(t in approved for t in challenge["targets"]) else "active"
             else:
                 challenge["status"] = "completed"
@@ -1199,6 +1246,7 @@ async def review_gallery_submission(
             challenge["status"] = "active"
             message = f"A revision was requested for “{challenge['title']}”. Open OurWorld to submit an updated version."
         notification = (str(submission["user_id"]), message)
+        await _persist_submissions(challenge, submissions)
         await write_app_state(state_message_id, state)
     if notification:
         await telegram_call("sendMessage", data={
@@ -1222,7 +1270,8 @@ async def get_challenge_for_submission(
             raise HTTPException(status_code=404, detail="Challenge not found for this account.")
         if challenge.get("status") in {"completed", "declined", "withdrawn"}:
             raise HTTPException(status_code=409, detail="This challenge is already closed.")
-        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+        submissions = await _load_submissions(challenge)
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in submissions):
             raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
         return {key: challenge.get(key) for key in ("id", "title", "prompt", "reward", "level", "status")}
 
@@ -1266,7 +1315,8 @@ async def submit_challenge_media(
             raise HTTPException(status_code=404, detail="Challenge not found for this account.")
         if challenge.get("status") in {"completed", "declined", "withdrawn"}:
             raise HTTPException(status_code=409, detail="This challenge is already closed.")
-        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in challenge.get("submissions", [])):
+        existing_submissions = await _load_submissions(challenge)
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in existing_submissions):
             raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
         stored_messages = []
         for media_type, filename, mime_type, content in uploads:
@@ -1282,8 +1332,7 @@ async def submit_challenge_media(
             "status": "awaiting_review",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
         }
-        challenge.setdefault("submissions", []).append(submission)
-        challenge["submissions"] = challenge["submissions"][-3:]
+        existing_submissions.append(submission)
         reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
         if reviewer == user_id:
             submission["status"] = "approved"
@@ -1297,6 +1346,7 @@ async def submit_challenge_media(
                 challenge["status"] = "completed"
         else:
             challenge["status"] = "awaiting_review"
+        await _persist_submissions(challenge, existing_submissions)
         await write_app_state(state_message_id, state)
     if reviewer and reviewer != user_id:
         try:
