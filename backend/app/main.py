@@ -1535,6 +1535,12 @@ async def backfill_gallery_previews(
                                 if ((existing_preview.get("submission_id") == submission_id
                                      and int(existing_preview.get("media_index", -1)) == media_index)
                                     or existing_preview.get("thumbnail_file_id") == thumbnail_id):
+                                    # The frontend caches preview object URLs by preview ID.
+                                    # Rotate the ID when the underlying Telegram file changes so
+                                    # clients fetch the regenerated thumbnail instead of reusing
+                                    # a stale placeholder URL.
+                                    if existing_preview.get("thumbnail_file_id") != thumbnail_id:
+                                        existing_preview["id"] = uuid4().hex[:12]
                                     existing_preview["thumbnail_file_id"] = thumbnail_id
                                     existing_preview["thumbnail_mime_type"] = preview_mime
                                     break
