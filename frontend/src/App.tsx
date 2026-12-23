@@ -25,6 +25,7 @@ type Challenge = {
   creator_id?: string;
   created_at?: string;
   submissions: Submission[];
+  submission_count?: number;
 };
 type ChallengeCard = Omit<Challenge, "submissions"> & { submission_count: number; own_pending: boolean };
 type GalleryPayload = { challenges: Challenge[]; gallery?: Challenge[] };
