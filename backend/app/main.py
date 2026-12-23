@@ -439,7 +439,7 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
         return {"chunks": chunks, "media_type": media_type, "filename": filename,
                 "mime_type": mime_type, "size": len(content)}
 
-    if media_type == "photo" and len(content) <= 10 * 1024 * 1024 and mime_type != "image/webp":
+    if media_type == "photo" and len(content) <= 10 * 1024 * 1024 and mime_type in {"image/jpeg", "image/png"}:
         method, field = "sendPhoto", "photo"
     elif media_type == "video" and mime_type in {"video/mp4", "video/x-m4v"}:
         method, field = "sendVideo", "video"
