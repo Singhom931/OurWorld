@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { optimizeImageUpload } from "./mediaCompression";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 type MediaRef = { index: number; media_type: string; filename: string };
@@ -159,21 +160,42 @@ export default function App() {
 
   async function submitChallengeFiles(selectedFiles?: FileList | null) {
     if (!selectedFiles?.length || !challengeId) return;
+    const originals = Array.from(selectedFiles);
     setChallengeBusy(true); setChallengeMessage("");
     try {
+      const prepared: File[] = [];
+      let originalBytes = 0;
+      let preparedBytes = 0;
+      setChallengeMessage("Optimizing large photos and preparing your media…");
+      for (const original of originals) {
+        originalBytes += original.size;
+        const file = await optimizeImageUpload(original);
+        if (file.size > 50 * 1024 * 1024) {
+          throw new Error(file.name + " is larger than 50 MB. Please trim or compress this file before uploading.");
+        }
+        prepared.push(file);
+        preparedBytes += file.size;
+      }
+      if (preparedBytes > 80 * 1024 * 1024) {
+        throw new Error("The combined upload must be 80 MB or less. Try uploading fewer files at a time.");
+      }
       const body = new FormData();
-      Array.from(selectedFiles).forEach((file) => body.append("files", file));
+      prepared.forEach((file) => body.append("files", file));
+      setChallengeMessage("Uploading media securely to your private gallery…");
       const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
         method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail || "Submission failed.");
-      setChallengeMessage(payload.message || "Your media was submitted.");
+      const saved = Math.max(0, originalBytes - preparedBytes);
+      const optimizationNote = saved > 0
+        ? " Photo optimization saved " + (saved / (1024 * 1024)).toFixed(1) + " MB."
+        : "";
+      setChallengeMessage((payload.message || "Your media was submitted.") + optimizationNote);
     } catch (error) {
       setChallengeMessage(error instanceof Error ? error.message : "Submission failed.");
     } finally { setChallengeBusy(false); }
   }
-
   async function reviewSubmission(item: Challenge, submission: Submission, action: "approve" | "revise") {
     const key = item.id + ":" + submission.id;
     setReviewBusy(key); setReviewMessage("");
