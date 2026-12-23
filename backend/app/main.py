@@ -688,6 +688,7 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
               "size": len(content)}
     if thumbnail_file_id:
         record["thumbnail_file_id"] = thumbnail_file_id
+        record["thumbnail_mime_type"] = "image/jpeg"
     return record
 
 
@@ -1306,7 +1307,7 @@ async def get_gallery(
             "created_at": challenge.get("created_at"),
             "submission_count": int(challenge.get("submission_count", len(challenge.get("submissions", [])))),
             "gallery_previews": [{"id": p.get("id"), "user_id": p.get("user_id")}
-                for p in challenge.get("gallery_previews", []) if p.get("id")],
+                for p in challenge.get("gallery_previews", []) if p.get("id") and p.get("thumbnail_file_id")],
             "submissions": [],
         } for challenge in challenge_records]
     personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
@@ -1322,10 +1323,11 @@ async def get_gallery_preview(challenge_id: str, preview_id: str,
         challenge = next((item for item in challenges if item.get("id") == challenge_id), None)
         preview = next((item for item in (challenge or {}).get("gallery_previews", []) if item.get("id") == preview_id), None)
         file_id = str((preview or {}).get("thumbnail_file_id", ""))
+        mime_type = str((preview or {}).get("thumbnail_mime_type", "image/webp"))
     if not file_id:
         raise HTTPException(status_code=404, detail="Gallery preview not found.")
     content = await _download_telegram_file(file_id)
-    return Response(content=content, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
+    return Response(content=content, media_type=mime_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/v1/gallery/{challenge_id}", tags=["gallery"])
@@ -1391,6 +1393,7 @@ async def backfill_gallery_previews(
         raise HTTPException(status_code=400, detail="Offset and limit must be integers.")
 
     processed = generated = reused = skipped = 0
+    cursor = 0
     next_offset = offset
     has_more = False
     changed_state = False
@@ -1405,14 +1408,17 @@ async def backfill_gallery_previews(
                 for media_index, media in enumerate(_submission_media(submission)):
                     if not media.get("file_id") and not media.get("chunks"):
                         continue
-                    if next_offset < offset:
-                        next_offset += 1
+                    if cursor < offset:
+                        cursor += 1
                         continue
                     if processed >= limit:
                         has_more = True
+                        next_offset = cursor
                         break
                     processed += 1
-                    next_offset += 1
+                    cursor += 1
+                    next_offset = cursor
+                    media_changed = False
                     thumbnail_id = str(media.get("thumbnail_file_id", ""))
                     if thumbnail_id:
                         reused += 1
@@ -1430,8 +1436,10 @@ async def backfill_gallery_previews(
                                     f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
                                 )
                                 media["thumbnail_file_id"] = thumbnail_id
+                                media["thumbnail_mime_type"] = "image/webp"
                                 media["thumbnail_size"] = len(preview_bytes)
                                 generated += 1
+                                media_changed = True
                             else:
                                 skipped += 1
                         except Exception as exc:
@@ -1450,14 +1458,14 @@ async def backfill_gallery_previews(
                                 "submission_id": submission_id,
                                 "media_index": media_index,
                                 "thumbnail_file_id": thumbnail_id,
+                                "thumbnail_mime_type": media.get("thumbnail_mime_type", "image/jpeg"),
                             })
-                            challenge_changed = True
+                            media_changed = True
                     else:
                         # Unsupported media types remain untouched and can be retried
                         # if a future preview decoder is added.
                         continue
-                    if media.get("thumbnail_file_id") and not challenge_changed:
-                        challenge_changed = True
+                    challenge_changed = challenge_changed or media_changed
                 if has_more:
                     break
             if challenge_changed:
@@ -1615,10 +1623,11 @@ async def get_gallery_media_thumbnail(
             raise HTTPException(status_code=404, detail="Media not found.")
         item = media[media_index]
         thumbnail_file_id = item.get("thumbnail_file_id")
+        thumbnail_mime_type = item.get("thumbnail_mime_type", "image/jpeg")
         if not thumbnail_file_id:
             raise HTTPException(status_code=404, detail="Thumbnail not available.")
     content = await _download_telegram_file(str(thumbnail_file_id))
-    return Response(content=content, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    return Response(content=content, media_type=thumbnail_mime_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}", tags=["gallery"])
@@ -1785,6 +1794,7 @@ async def submit_challenge_media(
                 try:
                     stored["thumbnail_file_id"] = await _store_thumbnail(preview_bytes,
                         f"OurWorld preview · {challenge['title']} · {user_id}")
+                    stored["thumbnail_mime_type"] = "image/webp"
                     stored["thumbnail_size"] = len(preview_bytes)
                 except Exception as exc:
                     # A preview failure must never turn a successful media upload into a failed submission.
@@ -1801,7 +1811,8 @@ async def submit_challenge_media(
         existing_submissions.append(submission)
         new_previews = [{"id": uuid4().hex[:12], "user_id": user_id,
                          "submission_id": submission_id, "media_index": index,
-                         "thumbnail_file_id": item["thumbnail_file_id"]}
+                         "thumbnail_file_id": item["thumbnail_file_id"],
+                         "thumbnail_mime_type": item.get("thumbnail_mime_type", "image/webp")}
             for index, item in enumerate(stored_messages) if item.get("thumbnail_file_id")]
         if new_previews:
             # Keep the complete preview index; the gallery displays every submission.
