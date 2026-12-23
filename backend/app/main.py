@@ -497,7 +497,9 @@ CHALLENGE_DECK: list[dict[str, Any]] = [
         "title": "Ten-second goodnight video", "category": "private_media", "level": "Private", "reward": 25,
         "prompt": "AT HOME · VIDEO. Before bed, record a 10–15 second goodnight clip: say your partner's name, share one thing you appreciated today, and end with a gesture you choose. Completion: submit one 10–15 second video."
     },
-    {        "title": "A little more daring", "category": "private_media", "level": "Bold", "reward": 55,
+    },
+    {
+        "title": "A little more daring", "category": "private_media", "level": "Bold", "reward": 55,
         "prompt": "AT HOME · PHOTO. Choose a private photo style that feels a little bolder than your usual one: dramatic lighting, a confident pose, a favourite outfit, or a close crop. Take 2 versions and send only the one(s) you freely choose. Completion: submit at least one photo. No nudity or specific body exposure is required."
     },
     {
@@ -1011,7 +1013,8 @@ async def _handle_text_message(message: dict[str, Any], user_id: str, chat_id: i
             state.setdefault("system_drafts", {})[user_id] = {"step": "title"}
             await write_app_state(state_message_id, state)
         await telegram_call("sendMessage", data={"chat_id": chat_id, "text": "Create two separate system challenges. First you will create the one assigned only to you, then a different one assigned only to the other participant. Each has its own title, instructions and reward. Use /cancel to stop."})
-        return    if command_text == "/create":
+        return
+    if command_text == "/create":
         async with STATE_LOCK:
             state_message_id, state = await read_app_state()
             state.setdefault("drafts", {})[user_id] = {"step": "title"}
