@@ -94,9 +94,11 @@ export async function optimizeVideoUpload(file: File): Promise<File> {
     const captureVideo = video as HTMLVideoElement & { captureStream?: () => MediaStream };
     if (!context || typeof canvas.captureStream !== "function" || typeof captureVideo.captureStream !== "function") return file;
 
-    sourceStream = captureVideo.captureStream();
-    canvasStream = canvas.captureStream(24);
-    let audioTracks = sourceStream.getAudioTracks();
+    const capturedSource = captureVideo.captureStream();
+    sourceStream = capturedSource;
+    const capturedCanvas = canvas.captureStream(24);
+    canvasStream = capturedCanvas;
+    let audioTracks = capturedSource.getAudioTracks();
     if (typeof AudioContext !== "undefined") {
       audioContext = new AudioContext();
       const audioSource = audioContext.createMediaElementSource(video);
@@ -106,7 +108,7 @@ export async function optimizeVideoUpload(file: File): Promise<File> {
       audioTracks = audioDestination.stream.getAudioTracks();
     }
     const tracks = [
-      ...canvasStream.getVideoTracks(),
+      ...capturedCanvas.getVideoTracks(),
       ...audioTracks,
     ];
     if (!tracks.some((track) => track.kind === "video")) return file;
