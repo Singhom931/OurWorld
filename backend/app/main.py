@@ -1350,8 +1350,11 @@ async def get_gallery(
             "creator_id": challenge.get("creator_id"),
             "created_at": challenge.get("created_at"),
             "submission_count": int(challenge.get("submission_count", len(challenge.get("submissions", [])))),
-            "gallery_previews": [{"id": p.get("id"), "user_id": p.get("user_id")}
-                for p in challenge.get("gallery_previews", []) if p.get("id") and p.get("thumbnail_file_id")],
+            "gallery_previews": [{
+                "id": p.get("id"), "user_id": p.get("user_id"),
+                "submission_id": p.get("submission_id"), "media_index": p.get("media_index"),
+            } for p in challenge.get("gallery_previews", [])
+                if p.get("id") and p.get("thumbnail_file_id")],
             "submissions": [],
         } for challenge in challenge_records]
     personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
