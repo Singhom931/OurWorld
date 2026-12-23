@@ -472,3 +472,70 @@ def test_write_state_keeps_large_collections_out_of_pinned_json(monkeypatch):
     assert loaded["challenges"] == state["challenges"]
     assert loaded["ledger"] == state["ledger"]
     assert len(pinned["text"]) < 3900
+
+def test_backfill_gallery_previews_reuses_existing_telegram_thumbnails(monkeypatch):
+    state = {"challenges": [{
+        "id": "challenge1", "title": "Old challenge", "submissions": [{
+            "id": "submission1", "user_id": "101", "status": "approved",
+            "media": [
+                {"file_id": "media1", "media_type": "photo", "thumbnail_file_id": "thumb1"},
+                {"file_id": "media2", "media_type": "photo", "thumbnail_file_id": "thumb2"},
+            ],
+        }],
+    }]}
+    persisted = []
+    monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
+    monkeypatch.setattr(main, "require_admin", lambda _user: "101")
+
+    async def read_state():
+        return 7, state
+
+    async def load_submissions(challenge):
+        return challenge.get("submissions", [])
+
+    async def persist_submissions(challenge, submissions):
+        persisted.extend(submissions)
+        challenge["submissions"] = submissions
+
+    async def write_state(_message_id, _state):
+        return None
+
+    async def unexpected_download(_record):
+        raise AssertionError("Existing Telegram thumbnails should be reused without downloading originals.")
+
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "_load_submissions", load_submissions)
+    monkeypatch.setattr(main, "_persist_submissions", persist_submissions)
+    monkeypatch.setattr(main, "write_app_state", write_state)
+    monkeypatch.setattr(main, "_download_stored_record", unexpected_download)
+
+    payload = asyncio.run(main.backfill_gallery_previews({"offset": 0, "limit": 1}, "signed-init-data"))
+
+    assert payload == {
+        "processed": 1, "generated": 0, "reused": 1, "skipped": 0,
+        "next_offset": 1, "has_more": True,
+    }
+    previews = state["challenges"][0]["gallery_previews"]
+    assert len(previews) == 1
+    assert previews[0]["submission_id"] == "submission1"
+    assert previews[0]["media_index"] == 0
+    assert previews[0]["thumbnail_file_id"] == "thumb1"
+    assert persisted[0]["media"][0]["thumbnail_file_id"] == "thumb1"
+
+
+def test_create_gallery_thumbnail_returns_small_webp_for_old_photo():
+    from io import BytesIO
+    from PIL import Image
+
+    source = Image.new("RGB", (640, 480), (120, 80, 40))
+    buffer = BytesIO()
+    source.save(buffer, format="JPEG")
+
+    preview = main._create_gallery_thumbnail(buffer.getvalue(), "photo", "image/jpeg")
+
+    assert preview is not None
+    assert len(preview) <= 32 * 1024
+    with Image.open(BytesIO(preview)) as image:
+        assert image.format == "WEBP"
+        assert max(image.size) <= 128
+
