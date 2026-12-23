@@ -1210,6 +1210,7 @@ async def get_gallery(
                         "index": index,
                         "media_type": item.get("media_type", "document"),
                         "filename": item.get("filename", "submission"),
+                        "has_thumbnail": bool(item.get("thumbnail_file_id")),
                     } for index, item in enumerate(media) if item.get("file_id") or item.get("chunks")],
                 })
             challenges.append({
