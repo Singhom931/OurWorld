@@ -215,3 +215,47 @@ def test_large_upload_is_saved_as_telegram_document_chunks(monkeypatch):
     assert [call[0] for call in calls] == ["sendDocument", "sendDocument", "sendDocument"]
     assert [part["file_id"] for part in result["chunks"]] == ["part-1", "part-2", "part-3"]
     assert result["size"] == 10
+
+
+
+def test_legacy_submissions_are_read_without_truncation(monkeypatch):
+    legacy = [
+        {"id": f"old{i}", "user_id": "101", "status": "approved", "media": [{"file_id": f"media{i}"}]}
+        for i in range(7)
+    ]
+    challenge = {"id": "challenge1", "submissions": legacy}
+
+    async def run():
+        return await main._load_submissions(challenge)
+
+    assert asyncio.run(run()) == legacy
+    assert challenge["submissions"] == legacy
+
+
+def test_submission_manifest_round_trip_preserves_all_history(monkeypatch):
+    records = [
+        {"id": f"submission{i}", "user_id": "101", "status": "approved", "media": [{"file_id": f"file{i}"}]}
+        for i in range(12)
+    ]
+    sent = []
+
+    async def fake_telegram_call(method, *, data=None, files=None, **kwargs):
+        sent.append((method, data, files))
+        return {"document": {"file_id": "manifest-new"}}
+
+    async def fake_download(file_id):
+        assert file_id == "manifest-new"
+        return sent[0][2]["document"][1]
+
+    monkeypatch.setattr(main, "telegram_call", fake_telegram_call)
+    monkeypatch.setattr(main, "_download_telegram_file", fake_download)
+
+    async def run():
+        challenge = {"id": "challenge1", "submissions": records[:4]}
+        await main._persist_submissions(challenge, records)
+        assert challenge["submissions"] == []
+        assert challenge["submission_count"] == 12
+        return await main._load_submissions(challenge)
+
+    assert asyncio.run(run()) == records
+    assert sent[0][0] == "sendDocument"
