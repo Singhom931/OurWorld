@@ -1447,8 +1447,9 @@ async def backfill_gallery_previews(
                             skipped += 1
                     if thumbnail_id:
                         exists = any(
-                            item.get("submission_id") == submission_id
-                            and int(item.get("media_index", -1)) == media_index
+                            (item.get("submission_id") == submission_id
+                             and int(item.get("media_index", -1)) == media_index)
+                            or item.get("thumbnail_file_id") == thumbnail_id
                             for item in previews
                         )
                         if not exists:
