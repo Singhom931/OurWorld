@@ -1639,9 +1639,13 @@ async def submit_challenge_media(
                 f"OurWorld challenge · {challenge['title']} · {user_id}")
             preview_bytes = thumbnail_by_index.get(index)
             if preview_bytes:
-                stored["thumbnail_file_id"] = await _store_thumbnail(preview_bytes,
-                    f"OurWorld preview · {challenge['title']} · {user_id}")
-                stored["thumbnail_size"] = len(preview_bytes)
+                try:
+                    stored["thumbnail_file_id"] = await _store_thumbnail(preview_bytes,
+                        f"OurWorld preview · {challenge['title']} · {user_id}")
+                    stored["thumbnail_size"] = len(preview_bytes)
+                except Exception as exc:
+                    # A preview failure must never turn a successful media upload into a failed submission.
+                    print(f"Gallery thumbnail storage failed: {type(exc).__name__}")
             stored_messages.append(stored)
         submission = {
             "id": uuid4().hex[:8], "user_id": user_id,
