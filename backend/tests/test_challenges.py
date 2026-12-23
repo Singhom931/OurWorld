@@ -113,6 +113,36 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
     assert not state["drafts"]
 
 
+def test_challenge_index_cache_avoids_repeated_telegram_reads(monkeypatch):
+    main._CHALLENGE_CACHE = None
+    calls = []
+
+    async def telegram_call(method, *, data=None, **kwargs):
+        calls.append(method)
+        return {"pinned_message": {"text": json.dumps({
+            "_collections": {"challenges": {"file_id": "challenge-manifest"}},
+        })}}
+
+    async def load_collection(name, pointer):
+        assert name == "challenges"
+        assert pointer["file_id"] == "challenge-manifest"
+        return [{"id": "challenge1", "title": "Cached challenge"}]
+
+    monkeypatch.setattr(main, "telegram_call", telegram_call)
+    monkeypatch.setattr(main, "_load_collection_snapshot", load_collection)
+
+    async def run():
+        first = await main.read_challenge_index()
+        first[0]["title"] = "mutated response"
+        second = await main.read_challenge_index()
+        return second
+
+    result = asyncio.run(run())
+    assert result[0]["title"] == "Cached challenge"
+    assert calls == ["getChat"]
+    main._CHALLENGE_CACHE = None
+
+
 def test_gallery_index_returns_metadata_without_loading_archives(monkeypatch):
     state = {"challenges": [
         {"id": "challenge1", "title": "Test", "targets": ["101"], "submission_count": 3,
