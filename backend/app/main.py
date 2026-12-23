@@ -441,9 +441,9 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
 
     if media_type == "photo" and len(content) <= 10 * 1024 * 1024 and mime_type != "image/webp":
         method, field = "sendPhoto", "photo"
-    elif media_type == "video":
+    elif media_type == "video" and mime_type in {"video/mp4", "video/x-m4v"}:
         method, field = "sendVideo", "video"
-    elif media_type == "audio":
+    elif media_type == "audio" and mime_type in {"audio/mpeg", "audio/mp4", "audio/x-m4a"}:
         method, field = "sendAudio", "audio"
     else:
         method, field = "sendDocument", "document"
