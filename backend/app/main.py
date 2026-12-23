@@ -1,10 +1,12 @@
 import asyncio
+import copy
 import hashlib
 import hmac
 import json
 import os
 import random
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl
@@ -294,6 +296,45 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         raise HTTPException(status_code=500, detail="The pinned Telegram state record is invalid.")
 
 
+CHALLENGE_CACHE_TTL_SECONDS = 10.0
+_CHALLENGE_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+
+
+async def read_challenge_index() -> list[dict[str, Any]]:
+    """Read only the challenge collection, with a short process-local cache."""
+    global _CHALLENGE_CACHE
+    now = time.monotonic()
+    if _CHALLENGE_CACHE and now - _CHALLENGE_CACHE[0] < CHALLENGE_CACHE_TTL_SECONDS:
+        return copy.deepcopy(_CHALLENGE_CACHE[1])
+
+    if not STATE_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Telegram state channel is not configured.")
+    chat = await telegram_call("getChat", data={"chat_id": STATE_CHAT_ID})
+    pinned = chat.get("pinned_message") or {}
+    raw = pinned.get("text", "")
+    if not raw:
+        challenges: list[dict[str, Any]] = []
+    else:
+        try:
+            state = json.loads(raw)
+            if not isinstance(state, dict):
+                raise ValueError("state is not an object")
+            manifests = state.get("_collections", {})
+            if not isinstance(manifests, dict):
+                raise ValueError("collection index is invalid")
+            pointer = manifests.get("challenges")
+            if pointer:
+                challenges = await _load_collection_snapshot("challenges", pointer)
+            else:
+                challenges = state.get("challenges", [])
+            if not isinstance(challenges, list):
+                raise ValueError("challenge collection is invalid")
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            raise HTTPException(status_code=500, detail="The pinned Telegram challenge index is invalid.")
+    _CHALLENGE_CACHE = (time.monotonic(), copy.deepcopy(challenges))
+    return copy.deepcopy(challenges)
+
+
 async def write_app_state(message_id: int, state: dict[str, Any]) -> None:
     """Persist growing collections separately; the pinned message stores only their pointers."""
     manifests = dict(state.get("_collections", {}))
@@ -325,6 +366,8 @@ async def write_app_state(message_id: int, state: dict[str, Any]) -> None:
         "chat_id": STATE_CHAT_ID, "message_id": message_id, "text": document,
         "disable_web_page_preview": True,
     })
+    global _CHALLENGE_CACHE
+    _CHALLENGE_CACHE = None
     state["_collections"] = manifests
     state["schema"] = 3
 
@@ -1159,9 +1202,9 @@ async def list_challenges(
     user = await require_member(init_data)
     user_id = str(user["id"])
     async with STATE_LOCK:
-        _, state = await read_app_state()
+        challenge_records = await read_challenge_index()
         challenges = []
-        for challenge in state.get("challenges", []):
+        for challenge in challenge_records:
             targets = challenge.get("targets", [])
             if user_id not in targets:
                 continue
@@ -1195,7 +1238,7 @@ async def get_gallery(
     user = await require_member(init_data)
     user_id = str(user.get("id", ""))
     async with STATE_LOCK:
-        _, state = await read_app_state()
+        challenge_records = await read_challenge_index()
         challenges = [{
             "id": challenge.get("id"),
             "kind": challenge.get("kind"),
@@ -1211,7 +1254,7 @@ async def get_gallery(
             "created_at": challenge.get("created_at"),
             "submission_count": int(challenge.get("submission_count", len(challenge.get("submissions", [])))),
             "submissions": [],
-        } for challenge in state.get("challenges", [])]
+        } for challenge in challenge_records]
     personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
     return {"challenges": personal_challenges, "gallery": challenges}
 
@@ -1224,8 +1267,8 @@ async def get_gallery_challenge(
     """Load one challenge's submission archive only when that gallery section is opened."""
     await require_member(init_data)
     async with STATE_LOCK:
-        _, state = await read_app_state()
-        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        challenge_records = await read_challenge_index()
+        challenge = next((item for item in challenge_records if item.get("id") == challenge_id), None)
         if not challenge:
             raise HTTPException(status_code=404, detail="Challenge not found.")
         archived_submissions = await _load_submissions(challenge)
