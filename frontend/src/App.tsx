@@ -5,6 +5,7 @@ import { createMediaThumbnail } from "./galleryThumbnail";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 type MediaRef = { index: number; media_type: string; filename: string; has_thumbnail?: boolean };
+type GalleryPreview = { id: string; user_id: string; submission_id?: string; media_index?: number };
 type Submission = {
   id: string;
   user_id: string;
@@ -28,7 +29,7 @@ type Challenge = {
   created_at?: string;
   submissions: Submission[];
   submission_count?: number;
-  gallery_previews?: { id: string; user_id: string }[];
+  gallery_previews?: GalleryPreview[];
 };
 type ChallengeCard = Omit<Challenge, "submissions"> & { submission_count: number; own_pending: boolean };
 type GalleryPayload = { challenges: Challenge[]; gallery?: Challenge[] };
@@ -116,6 +117,7 @@ export default function App() {
   const [galleryMessage, setGalleryMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [mediaUrls, setMediaUrls] = useState<MediaUrls>({});
+  const [mediaLoadingKey, setMediaLoadingKey] = useState("");
   const [thumbnailUrls, setThumbnailUrls] = useState<MediaUrls>({});
   const [previewUrls, setPreviewUrls] = useState<MediaUrls>({});
   const [challenge, setChallenge] = useState<Pick<Challenge, "id" | "title" | "prompt" | "reward" | "level" | "status"> | null>(null);
@@ -171,7 +173,8 @@ export default function App() {
 
   async function loadMedia(item: Challenge, submission: Submission, media: MediaRef) {
     const key = mediaKey(item.id, submission.id, media.index);
-    if (mediaUrls[key]) return;
+    if (mediaUrls[key] || mediaLoadingKey === key) return;
+    setMediaLoadingKey(key);
     const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index;
     try {
       const response = await fetch(url, { headers: { "X-Telegram-Init-Data": initData } });
@@ -180,7 +183,38 @@ export default function App() {
       setMediaUrls((current) => ({ ...current, [key]: objectUrl }));
     } catch (error) {
       setGalleryMessage(error instanceof Error ? error.message : "Media could not be loaded.");
+    } finally { setMediaLoadingKey((current) => current === key ? "" : current); }
+  }
+
+  async function openGalleryPreview(item: Challenge, preview: GalleryPreview) {
+    if (!preview.submission_id || preview.media_index === undefined) {
+      setGalleryMessage("This preview is not linked to its original media yet. Refresh the gallery and try again.");
+      return;
     }
+    let detailed = item;
+    if (!(item.submissions || []).length) {
+      setGalleryLoadingId(item.id);
+      try {
+        const response = await fetch(API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id), {
+          headers: { "X-Telegram-Init-Data": initData },
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || "Could not load this submission.");
+        detailed = payload as Challenge;
+        setSharedGallery((current) => current.map((entry) => entry.id === item.id ? detailed : entry));
+      } catch (error) {
+        setGalleryMessage(error instanceof Error ? error.message : "Could not load this submission.");
+        return;
+      } finally { setGalleryLoadingId(""); }
+    }
+    const submission = (detailed.submissions || []).find((entry) => entry.id === preview.submission_id);
+    const media = submission?.media.find((entry) => entry.index === preview.media_index);
+    if (!submission || !media) {
+      setGalleryMessage("The original media for this preview could not be found.");
+      return;
+    }
+    setExpandedGalleryId(item.id);
+    await loadMedia(detailed, submission, media);
   }
 
   async function loadAdmin() {
@@ -482,13 +516,12 @@ export default function App() {
                 const key = item.id + ":" + preview.id;
                 const previewUrl = previewUrls[key];
                 return <button className="gallery-preview-button" type="button" key={preview.id} disabled={galleryLoadingId === item.id}
-                  onClick={() => expanded ? setExpandedGalleryId("") : void loadGalleryChallenge(item.id)} aria-label="Open challenge submissions">
+                  onClick={() => void openGalleryPreview(item, preview)} aria-label="Open submission media directly">
                   {previewUrl ? <img src={previewUrl} alt="Submission thumbnail" loading="lazy" /> : <span className="gallery-preview-placeholder" />}
                 </button>;
               })}
               {!(item.gallery_previews || []).length && <span className="gallery-no-preview">No previews yet</span>}
               {galleryLoadingId === item.id && <span className="gallery-no-preview">Loading…</span>}
-              {expanded && <button className="secondary-button" onClick={() => setExpandedGalleryId("")}>Hide submissions</button>}
             </div>
           </div>
           {expanded && <>
@@ -506,10 +539,11 @@ export default function App() {
                     const thumbnailUrl = thumbnailUrls[key];
                     const isVideo = media.media_type === "video" || media.media_type === "video_note";
                     return <div className="media-tile" key={media.index}>
-                      {!url ? <button className={thumbnailUrl ? "media-thumb" : "media-load-button"} type="button" onClick={() => void loadMedia(item, submission, media)}>
+                      {!url ? <button className={thumbnailUrl ? "media-thumb" : "media-load-button"} type="button" disabled={mediaLoadingKey === key} onClick={() => void loadMedia(item, submission, media)}>
                         {thumbnailUrl ? <img src={thumbnailUrl} alt={media.filename || "Media thumbnail"} /> : <span className="media-load-icon">{isVideo ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>}
                         {isVideo && <span className="media-play-overlay">▶</span>}
-                        {!thumbnailUrl && <span>{isVideo ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>}
+                        {mediaLoadingKey === key && <span className="media-loading-overlay" role="status"><span className="loading-spinner" />Loading…</span>}
+                        {!thumbnailUrl && mediaLoadingKey !== key && <span>{isVideo ? "Play video" : media.media_type === "photo" ? "View photo" : "Open file"}</span>}
                         {!thumbnailUrl && <small>{media.filename || media.media_type}</small>}
                       </button> :
                         media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
