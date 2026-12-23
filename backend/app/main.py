@@ -30,7 +30,6 @@ SYSTEM_CHALLENGE_ADMIN_IDS = {
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_UPLOAD_BYTES = 80 * 1024 * 1024
 TELEGRAM_CHUNK_BYTES = 15 * 1024 * 1024
-MAX_INDEX_ITEMS = 30
 TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 cors_origins = [
@@ -154,6 +153,76 @@ def validate_init_data(init_data: str) -> dict[str, Any]:
     return user
 
 
+COLLECTION_NAMES = ("files", "challenges", "ledger")
+
+
+async def _send_json_document(filename: str, content: bytes, caption: str) -> str:
+    if not STORAGE_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Telegram storage channel is not configured.")
+    result = await telegram_call(
+        "sendDocument",
+        data={"chat_id": STORAGE_CHAT_ID, "caption": caption[:900]},
+        files={"document": (filename, content, "application/json")},
+        timeout=120,
+    )
+    file_id = (result.get("document") or {}).get("file_id")
+    if not file_id:
+        raise HTTPException(status_code=502, detail="Telegram did not return a storage identifier.")
+    return str(file_id)
+
+
+async def _store_collection_snapshot(name: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Store a collection in bounded Telegram documents and verify it before publishing its pointer."""
+    payload = json.dumps(records, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    parts: list[str] = []
+    for index, offset in enumerate(range(0, max(1, len(payload)), TELEGRAM_CHUNK_BYTES), start=1):
+        chunk = payload[offset:offset + TELEGRAM_CHUNK_BYTES]
+        parts.append(await _send_json_document(
+            f"ourworld-{name}-{index:06d}.json",
+            chunk,
+            f"OurWorld collection {name} · part {index}",
+        ))
+    manifest = json.dumps({
+        "schema": 1, "collection": name, "sha256": digest,
+        "count": len(records), "parts": parts,
+    }, separators=(",", ":")).encode("utf-8")
+    manifest_id = await _send_json_document(
+        f"ourworld-{name}-manifest.json", manifest, f"OurWorld {name} collection manifest",
+    )
+    pointer = {"schema": 1, "file_id": manifest_id, "sha256": digest, "count": len(records)}
+    verified = await _load_collection_snapshot(name, pointer)
+    if verified != records:
+        raise HTTPException(status_code=502, detail=f"Telegram verification failed for the {name} collection.")
+    return pointer
+
+
+async def _load_collection_snapshot(name: str, pointer: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        manifest = json.loads((await _download_telegram_file(str(pointer["file_id"]))).decode("utf-8"))
+        if manifest.get("schema") != 1 or manifest.get("collection") != name:
+            raise ValueError("collection manifest identity mismatch")
+        parts = manifest.get("parts")
+        if not isinstance(parts, list) or not parts:
+            raise ValueError("collection manifest has no data parts")
+        payload = b"".join([await _download_telegram_file(str(file_id)) for file_id in parts])
+        digest = hashlib.sha256(payload).hexdigest()
+        if digest != manifest.get("sha256") or digest != pointer.get("sha256"):
+            raise ValueError("collection checksum mismatch")
+        records = json.loads(payload.decode("utf-8"))
+        if not isinstance(records, list) or len(records) != int(manifest.get("count", -1)):
+            raise ValueError("collection record count mismatch")
+        return records
+    except HTTPException:
+        raise
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"Collection read failed for {name}: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"The {name} collection could not be verified; existing data was left unchanged.",
+        ) from None
+
+
 async def read_app_state() -> tuple[int, dict[str, Any]]:
     """Read the single pinned JSON state document shared by files and challenges."""
     if not STATE_CHAT_ID:
@@ -176,16 +245,22 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
         state = json.loads(raw)
         if not isinstance(state, dict):
             raise ValueError("state is not an object")
-        state.setdefault("schema", 2)
-        state.setdefault("files", [])
-        state.setdefault("challenges", [])
+        state.setdefault("schema", 3)
         state.setdefault("balances", {})
-        state.setdefault("ledger", [])
         state.setdefault("selected", {})
         state.setdefault("drafts", {})
         state.setdefault("media_notice", {})
         state.setdefault("profiles", {})
         state.setdefault("profile_setup", {})
+        manifests = state.get("_collections", {})
+        if not isinstance(manifests, dict):
+            raise ValueError("collection index is invalid")
+        for collection_name in COLLECTION_NAMES:
+            pointer = manifests.get(collection_name)
+            if pointer:
+                state[collection_name] = await _load_collection_snapshot(collection_name, pointer)
+            else:
+                state.setdefault(collection_name, [])
         message_id = int(pinned["message_id"])
         # Losslessly migrate every legacy inline submission list before any
         # later write can hit Telegram's single-message state-size ceiling.
@@ -203,13 +278,38 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
 
 
 async def write_app_state(message_id: int, state: dict[str, Any]) -> None:
-    document = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
+    """Persist growing collections separately; the pinned message stores only their pointers."""
+    manifests = dict(state.get("_collections", {}))
+    for collection_name in COLLECTION_NAMES:
+        records = state.get(collection_name, [])
+        if not isinstance(records, list):
+            raise HTTPException(status_code=500, detail=f"Invalid {collection_name} collection.")
+        payload = json.dumps(records, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()
+        existing = manifests.get(collection_name) or {}
+        if existing.get("sha256") != digest:
+            # The old pointer remains authoritative until a complete snapshot has
+            # been uploaded, read back, and checksum-verified.
+            manifests[collection_name] = await _store_collection_snapshot(collection_name, records)
+
+    compact_state = {
+        key: value for key, value in state.items()
+        if key not in COLLECTION_NAMES and key != "_collections"
+    }
+    compact_state["schema"] = 3
+    compact_state["_collections"] = manifests
+    document = json.dumps(compact_state, separators=(",", ":"), ensure_ascii=False)
     if len(document) > 3900:
-        raise HTTPException(status_code=507, detail="OurWorld state is full; archive older challenge history.")
+        raise HTTPException(
+            status_code=507,
+            detail="OurWorld's compact state index is unexpectedly large; collection data was not discarded.",
+        )
     await telegram_call("editMessageText", data={
         "chat_id": STATE_CHAT_ID, "message_id": message_id, "text": document,
         "disable_web_page_preview": True,
     })
+    state["_collections"] = manifests
+    state["schema"] = 3
 
 
 async def read_file_index() -> tuple[int, list[dict[str, Any]]]:
@@ -367,27 +467,12 @@ def _ledger(state: dict[str, Any], user_id: str, delta: int, reason: str) -> Non
         "user_id": user_id, "delta": delta, "reason": reason[:90],
         "at": datetime.now(timezone.utc).isoformat(),
     })
-    state["ledger"] = state["ledger"][-10:]
+
 
 
 def _prune_challenges(state: dict[str, Any]) -> None:
-    challenges = state.setdefault("challenges", [])
-    terminal = {"completed", "declined", "withdrawn"}
-    while len(challenges) >= 5:
-        # Never discard a challenge that has current or archived submissions.
-        # Those records remain part of the shared gallery and review history.
-        old_index = next((
-            i for i, item in enumerate(challenges)
-            if item.get("status") in terminal
-            and not item.get("submissions")
-            and not item.get("submission_manifest_file_id")
-        ), None)
-        if old_index is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Challenge history is full. Existing submitted challenges are retained to protect their media history.",
-            )
-        challenges.pop(old_index)
+    """Compatibility shim: challenge history is retained in the external collection."""
+    state.setdefault("challenges", [])
 
 
 def _other_member(user_id: str) -> str | None:
@@ -1405,8 +1490,6 @@ async def upload_file(
     async with STATE_LOCK:
         message_id, state = await read_app_state()
         records = state.get("files", [])
-        if len(records) >= MAX_INDEX_ITEMS:
-            raise HTTPException(status_code=507, detail="File index is full; archive entries before adding more.")
         record = {
             "id": str(uuid4()), "name": filename, "size": len(content),
             "mime_type": mime_type, "file_id": stored.get("file_id"),
