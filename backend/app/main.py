@@ -50,11 +50,21 @@ app.add_middleware(
 
 
 async def telegram_call(method: str, *, data: dict[str, Any] | None = None,
-                        files: dict[str, Any] | None = None, timeout: float = 45) -> dict[str, Any]:
+                        files: dict[str, Any] | None = None,
+                        timeout: float | httpx.Timeout = 45) -> dict[str, Any]:
     if not BOT_TOKEN:
         raise HTTPException(status_code=503, detail="Telegram bot is not configured yet.")
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(f"{TELEGRAM_API}/{method}", data=data, files=files)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(f"{TELEGRAM_API}/{method}", data=data, files=files)
+    except httpx.TimeoutException as exc:
+        # Uploads are not automatically retried: Telegram may have accepted a
+        # request even when the response was lost, so retrying could duplicate media.
+        print(f"Telegram request timed out: method={method}, exception={type(exc).__name__}")
+        raise HTTPException(
+            status_code=504,
+            detail=f"Telegram timed out while processing {method}. The result may be uncertain; check the gallery before retrying.",
+        ) from exc
 
     # Telegram returns HTTP 400 when editMessageText receives text identical
     # to the current message. For state persistence this is an idempotent
@@ -562,7 +572,7 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
         method, field = "sendDocument", "document"
     result = await telegram_call(
         method, data={"chat_id": STORAGE_CHAT_ID, "caption": caption},
-        files={field: (filename, content, mime_type)}, timeout=120,
+        files={field: (filename, content, mime_type)},\n        timeout=httpx.Timeout(connect=30, read=180, write=600, pool=30),
     )
     telegram_media = result.get(field)
     if field == "photo" and isinstance(telegram_media, list) and telegram_media:
