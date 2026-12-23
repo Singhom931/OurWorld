@@ -236,8 +236,11 @@ export default function App() {
       const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
         method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.detail || "Submission failed.");
+      const payload = await response.json().catch(() => ({} as { detail?: string; message?: string; }));
+      if (!response.ok) {
+        const fallback = "Submission failed (HTTP " + response.status + "). Check the gallery before retrying in case Telegram stored the media.";
+        throw new Error(payload.detail || fallback);
+      }
       const saved = Math.max(0, originalBytes - preparedBytes);
       const optimizationNote = saved > 0
         ? " Media compression saved " + (saved / (1024 * 1024)).toFixed(1) + " MB."
