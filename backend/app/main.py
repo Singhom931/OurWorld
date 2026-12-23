@@ -619,33 +619,45 @@ def _fallback_gallery_thumbnail(media_type: str, mime_type: str, filename: str =
 
 
 def _create_gallery_thumbnail(content: bytes, media_type: str, mime_type: str) -> bytes | None:
-    """Create a tiny WebP from a stored image/video without changing its original."""
+    """Create a tiny WebP from the first decodable frame of a stored video."""
     try:
-        # Inspect the bytes as well as metadata: older bot submissions sometimes
-        # recorded only a generic "document" media type and no MIME type.
+        # Still images (including animated formats) use their first frame.
         try:
             with Image.open(BytesIO(content)) as source:
                 source.seek(0)
                 return _encode_gallery_webp(source)
         except Exception:
             pass
+
+        # Detect MP4/MOV, Matroska/WebM and Telegram video records.
         looks_like_video = (
             media_type in {"video", "video_note"}
             or mime_type.startswith("video/")
-            or b"ftyp" in content[:32]
-            or content.startswith(b"\\x1a\\x45\\xdf\\xa3")
+            or b"ftyp" in content[:64]
+            or content.startswith(bytes.fromhex("1a45dfa3"))
         )
-        if looks_like_video:
-            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", "0.2",
-                       "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe",
-                       "-vcodec", "mjpeg", "pipe:1"]
+        if not looks_like_video:
+            return None
+
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        # stdin is a non-seekable pipe. Seeking before -i fails for pipe input.
+        # Seek after -i, and retry without seeking for unusual codecs.
+        commands = [
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+             "-ss", "0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+             "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+        ]
+        for command in commands:
             result = subprocess.run(command, input=content, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=25, check=False)
-            if result.returncode != 0 or not result.stdout:
-                return None
-            with Image.open(BytesIO(result.stdout)) as frame:
-                return _encode_gallery_webp(frame)
+                                    stderr=subprocess.PIPE, timeout=45, check=False)
+            if result.returncode == 0 and result.stdout:
+                with Image.open(BytesIO(result.stdout)) as frame:
+                    preview = _encode_gallery_webp(frame)
+                if preview:
+                    return preview
+            error = result.stderr.decode("utf-8", errors="replace")[-500:]
+            print(f"Video preview extraction attempt failed: {error}")
     except Exception as exc:
         print(f"Gallery preview generation failed: {type(exc).__name__}")
     return None
@@ -1467,9 +1479,15 @@ async def backfill_gallery_previews(
                     next_offset = cursor
                     media_changed = False
                     thumbnail_id = str(media.get("thumbnail_file_id", ""))
-                    if thumbnail_id:
+                    # Retry historical records that only have a generic fallback tile.
+                    if thumbnail_id and not media.get("thumbnail_fallback"):
                         reused += 1
                     else:
+                        if thumbnail_id and media.get("thumbnail_fallback"):
+                            media.pop("thumbnail_file_id", None)
+                            media.pop("thumbnail_mime_type", None)
+                            media.pop("thumbnail_size", None)
+                            thumbnail_id = ""
                         try:
                             original = await _download_stored_record(media)
                             preview_bytes = await asyncio.to_thread(
@@ -1508,19 +1526,28 @@ async def backfill_gallery_previews(
                             or item.get("thumbnail_file_id") == thumbnail_id
                             for item in previews
                         )
-                        if not exists:
+                        preview_mime = media.get(
+                            "thumbnail_mime_type",
+                            "image/webp" if media.get("thumbnail_size") else "image/jpeg",
+                        )
+                        if exists:
+                            for existing_preview in previews:
+                                if ((existing_preview.get("submission_id") == submission_id
+                                     and int(existing_preview.get("media_index", -1)) == media_index)
+                                    or existing_preview.get("thumbnail_file_id") == thumbnail_id):
+                                    existing_preview["thumbnail_file_id"] = thumbnail_id
+                                    existing_preview["thumbnail_mime_type"] = preview_mime
+                                    break
+                        else:
                             previews.append({
                                 "id": uuid4().hex[:12],
                                 "user_id": str(submission.get("user_id", "")),
                                 "submission_id": submission_id,
                                 "media_index": media_index,
                                 "thumbnail_file_id": thumbnail_id,
-                                "thumbnail_mime_type": media.get(
-                                    "thumbnail_mime_type",
-                                    "image/webp" if media.get("thumbnail_size") else "image/jpeg",
-                                ),
+                                "thumbnail_mime_type": preview_mime,
                             })
-                            media_changed = True
+                        media_changed = True
                     challenge_changed = challenge_changed or media_changed
                 if has_more:
                     break
