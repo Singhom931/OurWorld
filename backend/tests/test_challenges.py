@@ -115,6 +115,7 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
 
 def test_challenge_index_cache_avoids_repeated_telegram_reads(monkeypatch):
     main._CHALLENGE_CACHE = None
+    monkeypatch.setattr(main, "STATE_CHAT_ID", "-100123")
     calls = []
 
     async def telegram_call(method, *, data=None, **kwargs):
