@@ -584,6 +584,16 @@ def _split_upload_content(content: bytes) -> list[bytes]:
             for offset in range(0, len(content), TELEGRAM_CHUNK_BYTES)]
 
 
+async def _store_thumbnail(content: bytes, caption: str) -> str:
+    """Store a tiny WebP gallery preview as a Telegram document."""
+    result = await telegram_call("sendDocument", data={"chat_id": STORAGE_CHAT_ID, "caption": caption[:900]},
+        files={"document": ("ourworld-preview.webp", content, "image/webp")}, timeout=60)
+    file_id = (result.get("document") or {}).get("file_id")
+    if not file_id:
+        raise HTTPException(status_code=502, detail="Telegram did not return a thumbnail identifier.")
+    return str(file_id)
+
+
 async def _store_upload_record(filename: str, mime_type: str, content: bytes,
                                media_type: str, caption: str) -> dict[str, Any]:
     """Store large files as Telegram documents small enough for Bot API downloads."""
@@ -1253,10 +1263,27 @@ async def get_gallery(
             "creator_id": challenge.get("creator_id"),
             "created_at": challenge.get("created_at"),
             "submission_count": int(challenge.get("submission_count", len(challenge.get("submissions", [])))),
+            "gallery_previews": [{"id": p.get("id"), "user_id": p.get("user_id")}
+                for p in challenge.get("gallery_previews", []) if p.get("id")],
             "submissions": [],
         } for challenge in challenge_records]
     personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
     return {"challenges": personal_challenges, "gallery": challenges}
+
+
+@app.get("/api/v1/gallery/{challenge_id}/preview/{preview_id}", tags=["gallery"])
+async def get_gallery_preview(challenge_id: str, preview_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data")) -> Response:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        challenges = await read_challenge_index()
+        challenge = next((item for item in challenges if item.get("id") == challenge_id), None)
+        preview = next((item for item in (challenge or {}).get("gallery_previews", []) if item.get("id") == preview_id), None)
+        file_id = str((preview or {}).get("thumbnail_file_id", ""))
+    if not file_id:
+        raise HTTPException(status_code=404, detail="Gallery preview not found.")
+    content = await _download_telegram_file(file_id)
+    return Response(content=content, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/v1/gallery/{challenge_id}", tags=["gallery"])
@@ -1557,6 +1584,7 @@ async def get_challenge_for_submission(
 async def submit_challenge_media(
     challenge_id: str,
     files: list[UploadFile] = File(...),
+    thumbnail_files: list[UploadFile] = File(default=[]),
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
 ) -> dict[str, Any]:
     user = await require_member(init_data)
@@ -1596,11 +1624,24 @@ async def submit_challenge_media(
         if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in existing_submissions):
             raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
         stored_messages = []
-        for media_type, filename, mime_type, content in uploads:
-            stored = await _store_upload_record(
-                filename, mime_type, content, media_type,
-                f"OurWorld challenge · {challenge['title']} · {user_id}",
-            )
+        thumbnail_by_index: dict[int, bytes] = {}
+        for thumbnail_upload in thumbnail_files:
+            try:
+                thumbnail_index = int((thumbnail_upload.filename or "").removeprefix("preview-").removesuffix(".webp"))
+            except ValueError:
+                continue
+            if 0 <= thumbnail_index < len(uploads):
+                preview_bytes = await thumbnail_upload.read(32 * 1024 + 1)
+                if preview_bytes and len(preview_bytes) <= 32 * 1024:
+                    thumbnail_by_index[thumbnail_index] = preview_bytes
+        for index, (media_type, filename, mime_type, content) in enumerate(uploads):
+            stored = await _store_upload_record(filename, mime_type, content, media_type,
+                f"OurWorld challenge · {challenge['title']} · {user_id}")
+            preview_bytes = thumbnail_by_index.get(index)
+            if preview_bytes:
+                stored["thumbnail_file_id"] = await _store_thumbnail(preview_bytes,
+                    f"OurWorld preview · {challenge['title']} · {user_id}")
+                stored["thumbnail_size"] = len(preview_bytes)
             stored_messages.append(stored)
         submission = {
             "id": uuid4().hex[:8], "user_id": user_id,
@@ -1610,6 +1651,10 @@ async def submit_challenge_media(
             "submitted_at": datetime.now(timezone.utc).isoformat(),
         }
         existing_submissions.append(submission)
+        new_previews = [{"id": uuid4().hex[:12], "user_id": user_id, "thumbnail_file_id": item["thumbnail_file_id"]}
+            for item in stored_messages if item.get("thumbnail_file_id")]
+        if new_previews:
+            challenge["gallery_previews"] = (challenge.get("gallery_previews", []) + new_previews)[-12:]
         reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
         if reviewer == user_id:
             submission["status"] = "approved"
