@@ -27,7 +27,9 @@ ALLOWED_USERS = {
 SYSTEM_CHALLENGE_ADMIN_IDS = {
     item.strip() for item in os.getenv("SYSTEM_CHALLENGE_ADMIN_IDS", "").split(",") if item.strip()
 }
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_TOTAL_UPLOAD_BYTES = 80 * 1024 * 1024
+TELEGRAM_CHUNK_BYTES = 15 * 1024 * 1024
 MAX_INDEX_ITEMS = 30
 TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
@@ -409,6 +411,81 @@ def _submission_media(submission: dict[str, Any]) -> list[dict[str, Any]]:
             "filename": submission.get("filename", "submission"),
         }]
     return []
+
+
+def _split_upload_content(content: bytes) -> list[bytes]:
+    return [content[offset:offset + TELEGRAM_CHUNK_BYTES]
+            for offset in range(0, len(content), TELEGRAM_CHUNK_BYTES)]
+
+
+async def _store_upload_record(filename: str, mime_type: str, content: bytes,
+                               media_type: str, caption: str) -> dict[str, Any]:
+    """Store large files as Telegram documents small enough for Bot API downloads."""
+    if len(content) > TELEGRAM_CHUNK_BYTES:
+        chunks = []
+        parts = _split_upload_content(content)
+        for index, part in enumerate(parts, start=1):
+            part_name = filename + ".part" + str(index).zfill(3)
+            result = await telegram_call(
+                "sendDocument",
+                data={"chat_id": STORAGE_CHAT_ID, "caption": caption + " · part " + str(index) + "/" + str(len(parts))},
+                files={"document": (part_name, part, "application/octet-stream")},
+                timeout=120,
+            )
+            document = result.get("document") or {}
+            if not document.get("file_id"):
+                raise HTTPException(status_code=502, detail="Telegram did not return a file identifier for an upload part.")
+            chunks.append({"file_id": document["file_id"], "message_id": result["message_id"]})
+        return {"chunks": chunks, "media_type": media_type, "filename": filename,
+                "mime_type": mime_type, "size": len(content)}
+
+    if media_type == "photo" and len(content) <= 10 * 1024 * 1024 and mime_type != "image/webp":
+        method, field = "sendPhoto", "photo"
+    elif media_type == "video":
+        method, field = "sendVideo", "video"
+    elif media_type == "audio":
+        method, field = "sendAudio", "audio"
+    else:
+        method, field = "sendDocument", "document"
+    result = await telegram_call(
+        method, data={"chat_id": STORAGE_CHAT_ID, "caption": caption},
+        files={field: (filename, content, mime_type)}, timeout=120,
+    )
+    telegram_media = result.get(field)
+    if field == "photo" and isinstance(telegram_media, list) and telegram_media:
+        file_id = telegram_media[-1].get("file_id")
+    elif isinstance(telegram_media, dict):
+        file_id = telegram_media.get("file_id")
+    else:
+        file_id = None
+    if not file_id:
+        raise HTTPException(status_code=502, detail="Telegram did not return a media file identifier.")
+    return {"message_id": result["message_id"], "file_id": file_id,
+            "media_type": media_type, "filename": filename, "mime_type": mime_type,
+            "size": len(content)}
+
+
+async def _download_telegram_file(file_id: str) -> bytes:
+    file_info = await telegram_call("getFile", data={"file_id": file_id})
+    file_path = file_info.get("file_path")
+    if not file_path:
+        raise HTTPException(status_code=502, detail="Telegram did not return a file path.")
+    async with httpx.AsyncClient(timeout=120) as client:
+        response = await client.get("https://api.telegram.org/file/bot" + BOT_TOKEN + "/" + file_path)
+    response.raise_for_status()
+    return response.content
+
+
+async def _download_stored_record(record: dict[str, Any]) -> bytes:
+    chunks = record.get("chunks")
+    if isinstance(chunks, list) and chunks:
+        content = []
+        for part in chunks:
+            content.append(await _download_telegram_file(part["file_id"]))
+        return b"".join(content)
+    if record.get("file_id"):
+        return await _download_telegram_file(record["file_id"])
+    raise HTTPException(status_code=404, detail="Stored media is unavailable.")
 
 
 def _webapp_button(text: str, url: str) -> dict[str, Any]:
