@@ -606,11 +606,21 @@ def _encode_gallery_webp(image: Image.Image) -> bytes | None:
 def _create_gallery_thumbnail(content: bytes, media_type: str, mime_type: str) -> bytes | None:
     """Create a tiny WebP from a stored image/video without changing its original."""
     try:
-        if media_type == "photo" or mime_type.startswith("image/"):
+        # Inspect the bytes as well as metadata: older bot submissions sometimes
+        # recorded only a generic "document" media type and no MIME type.
+        try:
             with Image.open(BytesIO(content)) as source:
                 source.seek(0)
                 return _encode_gallery_webp(source)
-        if media_type in {"video", "video_note"} or mime_type.startswith("video/"):
+        except Exception:
+            pass
+        looks_like_video = (
+            media_type in {"video", "video_note"}
+            or mime_type.startswith("video/")
+            or b"ftyp" in content[:32]
+            or content.startswith(b"\\x1a\\x45\\xdf\\xa3")
+        )
+        if looks_like_video:
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", "0.2",
                        "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe",
@@ -897,7 +907,8 @@ async def _handle_incoming_media(message: dict[str, Any], user_id: str, chat_id:
             "storage_message_id": copied["message_id"], "file_id": media.get("file_id"),
             "media_type": media_type, "media": [{
                 "file_id": media.get("file_id"), "media_type": media_type,
-                "filename": message.get("caption") or media_type,
+                "filename": media.get("file_name") or message.get("caption") or media_type,
+                "mime_type": media.get("mime_type") or "application/octet-stream",
             }],
             "status": "awaiting_review",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
