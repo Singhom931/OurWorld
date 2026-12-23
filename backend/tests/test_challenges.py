@@ -159,7 +159,7 @@ def test_gallery_index_returns_metadata_without_loading_archives(monkeypatch):
         return await main.get_gallery("signed-init-data")
 
     monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
-    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "read_challenge_index", lambda: asyncio.sleep(0, result=state["challenges"]))
     monkeypatch.setattr(main, "_load_submissions", fail_if_archive_is_read)
 
     payload = asyncio.run(run())
@@ -188,7 +188,7 @@ def test_gallery_challenge_loads_only_requested_archive(monkeypatch):
         return await main.get_gallery_challenge("wanted", "signed-init-data")
 
     monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
-    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "read_challenge_index", lambda: asyncio.sleep(0, result=state["challenges"]))
     monkeypatch.setattr(main, "_load_submissions", load_submissions)
 
     payload = asyncio.run(run())
@@ -217,7 +217,7 @@ def test_challenge_list_does_not_load_submission_archives(monkeypatch):
         return await main.list_challenges("signed-init-data")
 
     monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
-    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "read_challenge_index", lambda: asyncio.sleep(0, result=state["challenges"]))
     monkeypatch.setattr(main, "_load_submissions", fail_if_archive_is_read)
 
     payload = asyncio.run(run())
