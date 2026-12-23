@@ -232,3 +232,23 @@ def test_private_media_challenges_specify_concrete_photo_or_video_tasks():
     assert any("3 photos" in item["prompt"].lower() for item in media)
     assert any("video" in item["prompt"].lower() and "second" in item["prompt"].lower() for item in media)
     assert all("AT HOME" in item["prompt"] and "Completion:" in item["prompt"] for item in media)
+
+
+def test_large_uploads_split_into_downloadable_telegram_parts(monkeypatch):
+    monkeypatch.setattr(main, "TELEGRAM_CHUNK_BYTES", 4)
+    assert [len(part) for part in main._split_upload_content(b"abcdefghij")] == [4, 4, 2]
+
+
+def test_stored_chunked_media_downloads_and_reassembles_in_order(monkeypatch):
+    async def fake_download(file_id):
+        return {"first": b"hello", "second": b" ", "third": b"world"}[file_id]
+
+    monkeypatch.setattr(main, "_download_telegram_file", fake_download)
+    result = asyncio.run(main._download_stored_record({
+        "chunks": [
+            {"file_id": "first"},
+            {"file_id": "second"},
+            {"file_id": "third"},
+        ],
+    }))
+    assert result == b"hello world"
