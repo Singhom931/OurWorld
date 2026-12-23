@@ -268,9 +268,16 @@ async def read_app_state() -> tuple[int, dict[str, Any]]:
             challenge for challenge in state.get("challenges", [])
             if challenge.get("submissions") and not challenge.get("submission_manifest_file_id")
         ]
-        if legacy:
+        needs_collection_migration = any(
+            collection_name not in manifests and bool(state.get(collection_name))
+            for collection_name in COLLECTION_NAMES
+        )
+        if legacy or needs_collection_migration:
             for challenge in legacy:
                 await _persist_submissions(challenge, list(challenge.get("submissions", [])))
+            # One-time, automatic migration of the old inline arrays. The
+            # original pinned record remains intact until every new collection
+            # snapshot has been verified and its compact index is committed.
             await write_app_state(message_id, state)
         return message_id, state
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
