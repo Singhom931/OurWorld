@@ -576,17 +576,24 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
         timeout=httpx.Timeout(connect=30, read=180, write=600, pool=30),
     )
     telegram_media = result.get(field)
+    thumbnail_file_id = None
     if field == "photo" and isinstance(telegram_media, list) and telegram_media:
         file_id = telegram_media[-1].get("file_id")
+        thumbnail_file_id = telegram_media[0].get("file_id")
     elif isinstance(telegram_media, dict):
         file_id = telegram_media.get("file_id")
+        thumbnail = telegram_media.get("thumbnail") or telegram_media.get("thumb") or {}
+        thumbnail_file_id = thumbnail.get("file_id") if isinstance(thumbnail, dict) else None
     else:
         file_id = None
     if not file_id:
         raise HTTPException(status_code=502, detail="Telegram did not return a media file identifier.")
-    return {"message_id": result["message_id"], "file_id": file_id,
-            "media_type": media_type, "filename": filename, "mime_type": mime_type,
-            "size": len(content)}
+    record = {"message_id": result["message_id"], "file_id": file_id,
+              "media_type": media_type, "filename": filename, "mime_type": mime_type,
+              "size": len(content)}
+    if thumbnail_file_id:
+        record["thumbnail_file_id"] = thumbnail_file_id
+    return record
 
 
 async def _download_telegram_file(file_id: str) -> bytes:
@@ -1339,6 +1346,34 @@ async def admin_adjust_points(
         await write_app_state(state_message_id, state)
         balance = int(state.get("balances", {}).get(target, 0))
     return {"user_id": target, "balance": balance, "delta": delta}
+
+
+@app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}/thumbnail", tags=["gallery"])
+async def get_gallery_media_thumbnail(
+    challenge_id: str,
+    submission_id: str,
+    media_index: int,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> Response:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        submissions = await _load_submissions(challenge)
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Submission not found.")
+        media = _submission_media(submission)
+        if media_index < 0 or media_index >= len(media):
+            raise HTTPException(status_code=404, detail="Media not found.")
+        item = media[media_index]
+        thumbnail_file_id = item.get("thumbnail_file_id")
+        if not thumbnail_file_id:
+            raise HTTPException(status_code=404, detail="Thumbnail not available.")
+    content = await _download_telegram_file(str(thumbnail_file_id))
+    return Response(content=content, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}", tags=["gallery"])
