@@ -53,7 +53,7 @@ Open `http://localhost:5173`; API health is at `http://localhost:8000/health`. D
 ## Security and limitations
 - Never commit `.env`. Rotate any token that has been pasted into chats or exposed in logs.
 - The API validates Telegram Mini App initData and allow-lists user IDs.
-- Uploads are capped at 20 MB because Telegram Bot API download limits are lower than its upload limit.
+- Challenge and file uploads support up to 50 MB per file and 80 MB combined per challenge submission. Large uploads are split into 15 MB Telegram documents and reassembled on authenticated download because the standard Bot API getFile download limit is 20 MB. Large still images are automatically optimized in the browser; animated GIFs and video files are not transcoded.
 - File deletion is soft deletion; the original channel message remains.
 - The pinned JSON index is a deliberately small persistence mechanism, not a relational database. It has a 30-entry cap and needs channel backups.
 - Telegram channels are cloud chats, not end-to-end encrypted Secret Chats. Vault encryption and key management are not implemented yet.
