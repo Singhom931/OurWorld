@@ -100,6 +100,8 @@ export default function App() {
   const [tab, setTab] = useState<"challenges" | "gallery">(submissionId || params.get("view") === "gallery" ? "gallery" : "challenges");
   const [gallery, setGallery] = useState<ChallengeCard[]>([]);
   const [sharedGallery, setSharedGallery] = useState<Challenge[]>([]);
+  const [expandedGalleryId, setExpandedGalleryId] = useState("");
+  const [galleryLoadingId, setGalleryLoadingId] = useState("");
   const [adminData, setAdminData] = useState<AdminPayload | null>(null);
   const [adminMessage, setAdminMessage] = useState("");
   const [adminBusy, setAdminBusy] = useState("");
@@ -141,6 +143,23 @@ export default function App() {
     } catch (error) {
       setGalleryMessage(error instanceof Error ? error.message : "Could not load gallery.");
     }
+  }
+
+  async function loadGalleryChallenge(challengeIdToLoad: string) {
+    if (!initData || !API_BASE) return;
+    setGalleryLoadingId(challengeIdToLoad);
+    try {
+      const response = await fetch(API_BASE + "/api/v1/gallery/" + encodeURIComponent(challengeIdToLoad), {
+        headers: { "X-Telegram-Init-Data": initData },
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || "Could not load these submissions.");
+      setSharedGallery((current) => current.map((item) => item.id === challengeIdToLoad ? payload as Challenge : item));
+      setExpandedGalleryId(challengeIdToLoad);
+      setGalleryMessage("");
+    } catch (error) {
+      setGalleryMessage(error instanceof Error ? error.message : "Could not load submissions.");
+    } finally { setGalleryLoadingId(""); }
   }
 
   async function loadMedia(item: Challenge, submission: Submission, media: MediaRef) {
@@ -397,39 +416,56 @@ export default function App() {
     </section>}
     {tab === "gallery" && <section className="gallery-section">
       <div className="section-heading"><div><p className="eyebrow">VISIBLE TO BOTH PARTICIPANTS</p><h1>Shared gallery</h1></div><button className="refresh-button" onClick={() => void loadGallery()}>↻ Refresh</button></div>
-      {sharedGallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).length === 0 && <p className="empty-state">Submissions will appear here after they're uploaded.</p>}
-      {sharedGallery.flatMap((item) => item.submissions.map((submission) => ({ item, submission }))).map(({ item, submission }) => {
-        const expectedReviewer = item.reviewers?.[submission.user_id] || item.reviewer_id || "";
-        const canReview = expectedReviewer === userId && submission.status === "awaiting_review";
-        const focused = item.id === challengeId && submission.id === submissionId;
-        return <article className={"submission-card " + (focused ? "focused" : "")} key={item.id + submission.id}>
-          <div className="submission-heading"><div><p className="eyebrow">{item.title}</p><h2>{submission.user_id === userId ? "Your submission" : "Partner submission"}</h2></div><span className={"status status-" + submission.status}>{niceStatus(submission.status)}</span></div>
-          <div className="media-grid">
-            {submission.media.map((media) => {
-              const key = mediaKey(item.id, submission.id, media.index);
-              const url = mediaUrls[key];
-              const thumbnailUrl = thumbnailUrls[key];
-              const isVideo = media.media_type === "video" || media.media_type === "video_note";
-              return <div className="media-tile" key={media.index}>
-                {!url ? <button className={thumbnailUrl ? "media-thumb" : "media-load-button"} type="button" onClick={() => void loadMedia(item, submission, media)}>
-                  {thumbnailUrl ? <img src={thumbnailUrl} alt={media.filename || "Media thumbnail"} /> : <span className="media-load-icon">{isVideo ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>}
-                  {isVideo && <span className="media-play-overlay">▶</span>}
-                  {!thumbnailUrl && <span>{isVideo ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>}
-                  {!thumbnailUrl && <small>{media.filename || media.media_type}</small>}
-                </button> :
-                  media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
-                  isVideo ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
-                  media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
-                  <a className="file-link" href={url} target="_blank" rel="noreferrer">{media.filename || "Open submitted file"}</a>}
-              </div>;
+      {!sharedGallery.length && <p className="empty-state">No shared challenges yet.</p>}
+      {sharedGallery.map((item) => {
+        const expanded = expandedGalleryId === item.id;
+        const submissions = item.submissions || [];
+        return <article className="gallery-challenge" key={item.id}>
+          <div className="gallery-challenge-heading">
+            <div><p className="eyebrow">{item.kind || "Challenge"} · {niceStatus(item.status)}</p><h2>{item.title}</h2>
+              <p className="muted small">{item.submission_count || 0} submission(s)</p></div>
+            <button className="secondary-button" disabled={galleryLoadingId === item.id}
+              onClick={() => expanded ? setExpandedGalleryId("") : void loadGalleryChallenge(item.id)}>
+              {galleryLoadingId === item.id ? "Loading…" : expanded ? "Hide submissions" : "View submissions"}
+            </button>
+          </div>
+          {expanded && <>
+            {!submissions.length && <p className="empty-state">No submissions for this challenge yet.</p>}
+            {submissions.map((submission) => {
+              const expectedReviewer = item.reviewers?.[submission.user_id] || item.reviewer_id || "";
+              const canReview = expectedReviewer === userId && submission.status === "awaiting_review";
+              const focused = item.id === challengeId && submission.id === submissionId;
+              return <article className={"submission-card " + (focused ? "focused" : "")} key={item.id + submission.id}>
+                <div className="submission-heading"><div><p className="eyebrow">{item.title}</p><h2>{submission.user_id === userId ? "Your submission" : "Partner submission"}</h2></div><span className={"status status-" + submission.status}>{niceStatus(submission.status)}</span></div>
+                <div className="media-grid">
+                  {submission.media.map((media) => {
+                    const key = mediaKey(item.id, submission.id, media.index);
+                    const url = mediaUrls[key];
+                    const thumbnailUrl = thumbnailUrls[key];
+                    const isVideo = media.media_type === "video" || media.media_type === "video_note";
+                    return <div className="media-tile" key={media.index}>
+                      {!url ? <button className={thumbnailUrl ? "media-thumb" : "media-load-button"} type="button" onClick={() => void loadMedia(item, submission, media)}>
+                        {thumbnailUrl ? <img src={thumbnailUrl} alt={media.filename || "Media thumbnail"} /> : <span className="media-load-icon">{isVideo ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>}
+                        {isVideo && <span className="media-play-overlay">▶</span>}
+                        {!thumbnailUrl && <span>{isVideo ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>}
+                        {!thumbnailUrl && <small>{media.filename || media.media_type}</small>}
+                      </button> :
+                        media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
+                        isVideo ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
+                        media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
+                        <a className="file-link" href={url} target="_blank" rel="noreferrer">{media.filename || "Open submitted file"}</a>}
+                    </div>;
+                  })}
+                </div>
+                <div className="submission-footer"><span>{submission.submitted_at ? new Date(submission.submitted_at).toLocaleString() : "Submission"}</span>
+                  {canReview && <div className="review-actions">
+                    <button className="primary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "approve")}>{reviewBusy === item.id + ":" + submission.id ? "Saving…" : "Approve"}</button>
+                    <button className="secondary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "revise")}>Request revision</button>
+                  </div>}
+                </div>
+              </article>;
             })}
-          </div>
-          <div className="submission-footer"><span>{submission.submitted_at ? new Date(submission.submitted_at).toLocaleString() : "Submission"}</span>
-            {canReview && <div className="review-actions">
-              <button className="primary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "approve")}>{reviewBusy === item.id + ":" + submission.id ? "Saving…" : "Approve"}</button>
-              <button className="secondary-button" disabled={reviewBusy === item.id + ":" + submission.id} onClick={() => void reviewSubmission(item, submission, "revise")}>Request revision</button>
-            </div>}
-          </div>
+          </>}
         </article>;
       })}
     </section>}
