@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { optimizeImageUpload } from "./mediaCompression";
+import { optimizeImageUpload, optimizeVideoUpload } from "./mediaCompression";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 type MediaRef = { index: number; media_type: string; filename: string };
@@ -166,10 +166,11 @@ export default function App() {
       const prepared: File[] = [];
       let originalBytes = 0;
       let preparedBytes = 0;
-      setChallengeMessage("Optimizing large photos and preparing your media…");
+      setChallengeMessage("Compressing large photos and videos where your browser supports it…");
       for (const original of originals) {
         originalBytes += original.size;
-        const file = await optimizeImageUpload(original);
+        const imageOptimized = await optimizeImageUpload(original);
+        const file = await optimizeVideoUpload(imageOptimized);
         if (file.size > 50 * 1024 * 1024) {
           throw new Error(file.name + " is larger than 50 MB. Please trim or compress this file before uploading.");
         }
@@ -189,7 +190,7 @@ export default function App() {
       if (!response.ok) throw new Error(payload.detail || "Submission failed.");
       const saved = Math.max(0, originalBytes - preparedBytes);
       const optimizationNote = saved > 0
-        ? " Photo optimization saved " + (saved / (1024 * 1024)).toFixed(1) + " MB."
+        ? " Media compression saved " + (saved / (1024 * 1024)).toFixed(1) + " MB."
         : "";
       setChallengeMessage((payload.message || "Your media was submitted.") + optimizationNote);
     } catch (error) {
@@ -264,7 +265,7 @@ export default function App() {
         <p className="eyebrow">YOUR CHALLENGE</p>
         <h1>{challenge?.title || "Submit media"}</h1>
         {challenge ? <><p className="challenge-prompt">{challenge.prompt}</p><p className="reward">Reward · {challenge.reward} points</p></> : <p>{challengeMessage || "Loading challenge…"}</p>}
-        {challenge && <p className="muted small">Large photos are optimized automatically. Files and videos up to 50 MB each are supported; select up to 80 MB total per submission. Larger videos are stored in parts and reassembled in the gallery.</p>}
+        {challenge && <p className="muted small">Large photos and videos are compressed automatically when your browser supports it. Videos are resized to up to 720p/1280px and re-encoded at a lower bitrate. Files up to 50 MB each and 80 MB combined are supported; larger videos are stored in parts and reassembled in the gallery.</p>}
         {challenge && !challengeMessage && <div className="upload-actions">
           <label className="primary-button">{challengeBusy ? "Uploading…" : "Choose from gallery"}
             <input type="file" accept="image/*,video/*,audio/*" multiple disabled={challengeBusy || !initData} onChange={(event) => { void submitChallengeFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
