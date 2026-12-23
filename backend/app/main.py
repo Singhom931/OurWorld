@@ -6,7 +6,9 @@ import json
 import os
 import random
 import secrets
+import subprocess
 import time
+from io import BytesIO
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl
@@ -16,6 +18,8 @@ import httpx
 from fastapi import Body, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from PIL import Image, ImageOps
+import imageio_ffmpeg
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("TELEGRAM_WEBAPP_URL", "")
@@ -582,6 +586,44 @@ def _submission_media(submission: dict[str, Any]) -> list[dict[str, Any]]:
 def _split_upload_content(content: bytes) -> list[bytes]:
     return [content[offset:offset + TELEGRAM_CHUNK_BYTES]
             for offset in range(0, len(content), TELEGRAM_CHUNK_BYTES)]
+
+
+def _encode_gallery_webp(image: Image.Image) -> bytes | None:
+    """Encode a bounded 128px WebP preview suitable for the shared gallery."""
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    for edge in (128, 112, 96):
+        resized = image.copy()
+        resized.thumbnail((edge, edge))
+        for quality in (38, 30, 22):
+            output = BytesIO()
+            resized.save(output, format="WEBP", quality=quality, method=4)
+            content = output.getvalue()
+            if 0 < len(content) <= 32 * 1024:
+                return content
+    return None
+
+
+def _create_gallery_thumbnail(content: bytes, media_type: str, mime_type: str) -> bytes | None:
+    """Create a tiny WebP from a stored image/video without changing its original."""
+    try:
+        if media_type == "photo" or mime_type.startswith("image/"):
+            with Image.open(BytesIO(content)) as source:
+                source.seek(0)
+                return _encode_gallery_webp(source)
+        if media_type in {"video", "video_note"} or mime_type.startswith("video/"):
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", "0.2",
+                       "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe",
+                       "-vcodec", "mjpeg", "pipe:1"]
+            result = subprocess.run(command, input=content, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=25, check=False)
+            if result.returncode != 0 or not result.stdout:
+                return None
+            with Image.open(BytesIO(result.stdout)) as frame:
+                return _encode_gallery_webp(frame)
+    except Exception as exc:
+        print(f"Gallery preview generation failed: {type(exc).__name__}")
+    return None
 
 
 async def _store_thumbnail(content: bytes, caption: str) -> str:
@@ -1334,6 +1376,107 @@ async def get_gallery_challenge(
     return result
 
 
+@app.post("/api/v1/admin/gallery/previews/backfill", tags=["admin"])
+async def backfill_gallery_previews(
+    payload: dict[str, Any] = Body(default={}),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    """Generate missing previews for historical submissions in small resumable batches."""
+    user = await require_member(init_data)
+    require_admin(user)
+    try:
+        offset = max(0, int(payload.get("offset", 0)))
+        limit = min(10, max(1, int(payload.get("limit", 5))))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Offset and limit must be integers.")
+
+    processed = generated = reused = skipped = 0
+    next_offset = offset
+    has_more = False
+    changed_state = False
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        for challenge in state.get("challenges", []):
+            submissions = await _load_submissions(challenge)
+            challenge_changed = False
+            previews = challenge.setdefault("gallery_previews", [])
+            for submission in submissions:
+                submission_id = str(submission.get("id", ""))
+                for media_index, media in enumerate(_submission_media(submission)):
+                    if not media.get("file_id") and not media.get("chunks"):
+                        continue
+                    if next_offset < offset:
+                        next_offset += 1
+                        continue
+                    if processed >= limit:
+                        has_more = True
+                        break
+                    processed += 1
+                    next_offset += 1
+                    thumbnail_id = str(media.get("thumbnail_file_id", ""))
+                    if thumbnail_id:
+                        reused += 1
+                    else:
+                        try:
+                            original = await _download_stored_record(media)
+                            preview_bytes = await asyncio.to_thread(
+                                _create_gallery_thumbnail, original,
+                                str(media.get("media_type", "document")),
+                                str(media.get("mime_type", "application/octet-stream")),
+                            )
+                            if preview_bytes:
+                                thumbnail_id = await _store_thumbnail(
+                                    preview_bytes,
+                                    f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
+                                )
+                                media["thumbnail_file_id"] = thumbnail_id
+                                media["thumbnail_size"] = len(preview_bytes)
+                                generated += 1
+                            else:
+                                skipped += 1
+                        except Exception as exc:
+                            print(f"Historical preview skipped: {type(exc).__name__}")
+                            skipped += 1
+                    if thumbnail_id:
+                        exists = any(
+                            item.get("submission_id") == submission_id
+                            and int(item.get("media_index", -1)) == media_index
+                            for item in previews
+                        )
+                        if not exists:
+                            previews.append({
+                                "id": uuid4().hex[:12],
+                                "user_id": str(submission.get("user_id", "")),
+                                "submission_id": submission_id,
+                                "media_index": media_index,
+                                "thumbnail_file_id": thumbnail_id,
+                            })
+                            challenge_changed = True
+                    else:
+                        # Unsupported media types remain untouched and can be retried
+                        # if a future preview decoder is added.
+                        continue
+                    if media.get("thumbnail_file_id") and not challenge_changed:
+                        challenge_changed = True
+                if has_more:
+                    break
+            if challenge_changed:
+                await _persist_submissions(challenge, submissions)
+                changed_state = True
+            if has_more:
+                break
+        if changed_state:
+            await write_app_state(state_message_id, state)
+    return {
+        "processed": processed,
+        "generated": generated,
+        "reused": reused,
+        "skipped": skipped,
+        "next_offset": next_offset,
+        "has_more": has_more,
+    }
+
+
 @app.get("/api/v1/admin/dashboard", tags=["admin"])
 async def admin_dashboard(
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
@@ -1647,18 +1790,22 @@ async def submit_challenge_media(
                     # A preview failure must never turn a successful media upload into a failed submission.
                     print(f"Gallery thumbnail storage failed: {type(exc).__name__}")
             stored_messages.append(stored)
+        submission_id = uuid4().hex[:8]
         submission = {
-            "id": uuid4().hex[:8], "user_id": user_id,
+            "id": submission_id, "user_id": user_id,
             "storage_message_ids": [message_id for item in stored_messages for message_id in ([item["message_id"]] if item.get("message_id") else [part["message_id"] for part in item.get("chunks", [])])],
             "media": stored_messages,
             "status": "awaiting_review",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
         }
         existing_submissions.append(submission)
-        new_previews = [{"id": uuid4().hex[:12], "user_id": user_id, "thumbnail_file_id": item["thumbnail_file_id"]}
-            for item in stored_messages if item.get("thumbnail_file_id")]
+        new_previews = [{"id": uuid4().hex[:12], "user_id": user_id,
+                         "submission_id": submission_id, "media_index": index,
+                         "thumbnail_file_id": item["thumbnail_file_id"]}
+            for index, item in enumerate(stored_messages) if item.get("thumbnail_file_id")]
         if new_previews:
-            challenge["gallery_previews"] = (challenge.get("gallery_previews", []) + new_previews)[-12:]
+            # Keep the complete preview index; the gallery displays every submission.
+            challenge["gallery_previews"] = challenge.get("gallery_previews", []) + new_previews
         reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
         if reviewer == user_id:
             submission["status"] = "approved"
