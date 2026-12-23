@@ -1191,46 +1191,77 @@ async def list_challenges(
 async def get_gallery(
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
 ) -> dict[str, Any]:
+    """Return only challenge metadata; submission archives are fetched on demand."""
+    user = await require_member(init_data)
+    user_id = str(user.get("id", ""))
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenges = [{
+            "id": challenge.get("id"),
+            "kind": challenge.get("kind"),
+            "title": challenge.get("title"),
+            "prompt": challenge.get("prompt"),
+            "reward": challenge.get("reward"),
+            "level": challenge.get("level"),
+            "status": challenge.get("status"),
+            "targets": challenge.get("targets", []),
+            "reviewers": challenge.get("reviewers", {}),
+            "reviewer_id": challenge.get("reviewer_id"),
+            "creator_id": challenge.get("creator_id"),
+            "created_at": challenge.get("created_at"),
+            "submission_count": int(challenge.get("submission_count", len(challenge.get("submissions", [])))),
+            "submissions": [],
+        } for challenge in state.get("challenges", [])]
+    personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
+    return {"challenges": personal_challenges, "gallery": challenges}
+
+
+@app.get("/api/v1/gallery/{challenge_id}", tags=["gallery"])
+async def get_gallery_challenge(
+    challenge_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    """Load one challenge's submission archive only when that gallery section is opened."""
     await require_member(init_data)
     async with STATE_LOCK:
         _, state = await read_app_state()
-        challenges = []
-        for challenge in state.get("challenges", []):
-            submissions = []
-            archived_submissions = await _load_submissions(challenge)
-            for submission in archived_submissions:
-                media = _submission_media(submission)
-                submissions.append({
-                    "id": submission.get("id"),
-                    "user_id": submission.get("user_id"),
-                    "status": submission.get("status"),
-                    "submitted_at": submission.get("submitted_at"),
-                    "reviewed_at": submission.get("reviewed_at"),
-                    "media": [{
-                        "index": index,
-                        "media_type": item.get("media_type", "document"),
-                        "filename": item.get("filename", "submission"),
-                        "has_thumbnail": bool(item.get("thumbnail_file_id")),
-                    } for index, item in enumerate(media) if item.get("file_id") or item.get("chunks")],
-                })
-            challenges.append({
-                "id": challenge.get("id"),
-                "kind": challenge.get("kind"),
-                "title": challenge.get("title"),
-                "prompt": challenge.get("prompt"),
-                "reward": challenge.get("reward"),
-                "level": challenge.get("level"),
-                "status": challenge.get("status"),
-                "targets": challenge.get("targets", []),
-                "reviewers": challenge.get("reviewers", {}),
-                "reviewer_id": challenge.get("reviewer_id"),
-                "creator_id": challenge.get("creator_id"),
-                "created_at": challenge.get("created_at"),
-                "submissions": submissions,
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        archived_submissions = await _load_submissions(challenge)
+        submissions = []
+        for submission in archived_submissions:
+            media = _submission_media(submission)
+            submissions.append({
+                "id": submission.get("id"),
+                "user_id": submission.get("user_id"),
+                "status": submission.get("status"),
+                "submitted_at": submission.get("submitted_at"),
+                "reviewed_at": submission.get("reviewed_at"),
+                "media": [{
+                    "index": index,
+                    "media_type": item.get("media_type", "document"),
+                    "filename": item.get("filename", "submission"),
+                    "has_thumbnail": bool(item.get("thumbnail_file_id")),
+                } for index, item in enumerate(media) if item.get("file_id") or item.get("chunks")],
             })
-    user_id = str(validate_init_data(init_data).get("id", ""))
-    personal_challenges = [item for item in challenges if user_id in item.get("targets", [])]
-    return {"challenges": personal_challenges, "gallery": challenges}
+        result = {
+            "id": challenge.get("id"),
+            "kind": challenge.get("kind"),
+            "title": challenge.get("title"),
+            "prompt": challenge.get("prompt"),
+            "reward": challenge.get("reward"),
+            "level": challenge.get("level"),
+            "status": challenge.get("status"),
+            "targets": challenge.get("targets", []),
+            "reviewers": challenge.get("reviewers", {}),
+            "reviewer_id": challenge.get("reviewer_id"),
+            "creator_id": challenge.get("creator_id"),
+            "created_at": challenge.get("created_at"),
+            "submission_count": len(submissions),
+            "submissions": submissions,
+        }
+    return result
 
 
 @app.get("/api/v1/admin/dashboard", tags=["admin"])
