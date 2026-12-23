@@ -165,12 +165,16 @@ export default function App() {
   useEffect(() => {
     window.Telegram?.WebApp?.ready();
     window.Telegram?.WebApp?.expand?.();
-    void loadGallery();
+    // The media-submission screen needs only the selected challenge details.
+    // Do not load the entire gallery and all stored media in the background.
+    if (!challengeId || submissionId) void loadGallery();
     if (adminMode) void loadAdmin();
-  }, [initData, adminMode]);
+  }, [initData, adminMode, challengeId, submissionId]);
 
   useEffect(() => {
-    if (!initData || !API_BASE || !sharedGallery.length) return;
+    // Fetch media only while the gallery is visible. In particular, never
+    // download every historical attachment while opening a submit-media page.
+    if (tab !== "gallery" || !initData || !API_BASE || !sharedGallery.length) return;
     let cancelled = false;
     const created: string[] = [];
     const jobs = sharedGallery.flatMap((item) => item.submissions.flatMap((submission) =>
@@ -191,7 +195,7 @@ export default function App() {
       if (!cancelled) setMediaUrls(Object.fromEntries(entries.filter((entry) => entry[1])));
     });
     return () => { cancelled = true; created.forEach((url) => URL.revokeObjectURL(url)); };
-  }, [sharedGallery, initData]);
+  }, [sharedGallery, initData, tab]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
