@@ -1437,7 +1437,613 @@ async def get_gallery_challenge(
     return result
 
 
+@app.post("/api/v1/admin/gallery/previews/reset", tags=["admin"])
+async def reset_gallery_previews(
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    """Remove all preview references so a fresh backfill can regenerate them."""
+    user = await require_member(init_data)
+    require_admin(user)
+    reset_count = 0
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        for challenge in state.get("challenges", []):
+            submissions = await _load_submissions(challenge)
+            challenge_changed = False
+            for submission in submissions:
+                for media in _submission_media(submission):
+                    if media.pop("thumbnail_file_id", None):
+                        reset_count += 1
+                        challenge_changed = True
+                    media.pop("thumbnail_mime_type", None)
+                    media.pop("thumbnail_size", None)
+                    media.pop("thumbnail_fallback", None)
+            challenge["gallery_previews"] = []
+            if challenge_changed:
+                await _persist_submissions(challenge, submissions)
+        await write_app_state(state_message_id, state)
+    return {"reset": True, "removed": reset_count}
+
+
 @app.post("/api/v1/admin/gallery/previews/backfill", tags=["admin"])
+async def backfill_gallery_previews(
+    payload: dict[str, Any] = Body(default={}),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    """Generate missing previews for historical submissions in small resumable batches."""
+    user = await require_member(init_data)
+    require_admin(user)
+    try:
+        offset = max(0, int(payload.get("offset", 0)))
+        limit = min(10, max(1, int(payload.get("limit", 5))))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Offset and limit must be integers.")
+
+    processed = generated = reused = skipped = 0
+    cursor = 0
+    next_offset = offset
+    has_more = False
+    changed_state = False
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        for challenge in state.get("challenges", []):
+            submissions = await _load_submissions(challenge)
+            challenge_changed = False
+            previews = challenge.setdefault("gallery_previews", [])
+            for submission in submissions:
+                submission_id = str(submission.get("id", ""))
+                for media_index, media in enumerate(_submission_media(submission)):
+                    if not media.get("file_id") and not media.get("chunks"):
+                        continue
+                    if cursor < offset:
+                        cursor += 1
+                        continue
+                    if processed >= limit:
+                        has_more = True
+                        next_offset = cursor
+                        break
+                    processed += 1
+                    cursor += 1
+                    next_offset = cursor
+                    media_changed = False
+                    thumbnail_id = str(media.get("thumbnail_file_id", ""))
+                    # Retry historical records that only have a generic fallback tile.
+                    if thumbnail_id and not media.get("thumbnail_fallback"):
+                        reused += 1
+                    else:
+                        if thumbnail_id and media.get("thumbnail_fallback"):
+                            media.pop("thumbnail_file_id", None)
+                            media.pop("thumbnail_mime_type", None)
+                            media.pop("thumbnail_size", None)
+                            thumbnail_id = ""
+                        try:
+                            original = await _download_stored_record(media)
+                            preview_bytes = await asyncio.to_thread(
+                                _create_gallery_thumbnail, original,
+                                str(media.get("media_type", "document")),
+                                str(media.get("mime_type", "application/octet-stream")),
+                            )
+                        except Exception as exc:
+                            print(f"Historical preview source unavailable: {type(exc).__name__}")
+                            preview_bytes = None
+                        if not preview_bytes:
+                            # Preserve a gallery tile for animated stickers, unsupported
+                            # formats, and Telegram files that are no longer downloadable.
+                            preview_bytes = await asyncio.to_thread(
+                                _fallback_gallery_thumbnail,
+                                str(media.get("media_type", "document")),
+                                str(media.get("mime_type", "application/octet-stream")),
+                                str(media.get("filename", "")),
+                            )
+                            media["thumbnail_fallback"] = True
+                        else:
+                            media["thumbnail_fallback"] = False
+                        thumbnail_id = await _store_thumbnail(
+                            preview_bytes,
+                            f"OurWorld historical preview · {challenge.get('title', '')} · {submission.get('user_id', '')}",
+                        )
+                        media["thumbnail_file_id"] = thumbnail_id
+                        media["thumbnail_mime_type"] = "image/jpeg"
+                        media["thumbnail_size"] = len(preview_bytes)
+                        generated += 1
+                        media_changed = True
+                    if thumbnail_id:
+                        exists = any(
+                            (item.get("submission_id") == submission_id
+                             and int(item.get("media_index", -1)) == media_index)
+                            or item.get("thumbnail_file_id") == thumbnail_id
+                            for item in previews
+                        )
+                        preview_mime = media.get(
+                            "thumbnail_mime_type",
+                            "image/webp" if media.get("thumbnail_size") else "image/jpeg",
+                        )
+                        if exists:
+                            for existing_preview in previews:
+                                if ((existing_preview.get("submission_id") == submission_id
+                                     and int(existing_preview.get("media_index", -1)) == media_index)
+                                    or existing_preview.get("thumbnail_file_id") == thumbnail_id):
+                                    # The frontend caches preview object URLs by preview ID.
+                                    # Rotate the ID when the underlying Telegram file changes so
+                                    # clients fetch the regenerated thumbnail instead of reusing
+                                    # a stale placeholder URL.
+                                    if existing_preview.get("thumbnail_file_id") != thumbnail_id:
+                                        existing_preview["id"] = uuid4().hex[:12]
+                                    existing_preview["thumbnail_file_id"] = thumbnail_id
+                                    existing_preview["thumbnail_mime_type"] = preview_mime
+                                    break
+                        else:
+                            previews.append({
+                                "id": uuid4().hex[:12],
+                                "user_id": str(submission.get("user_id", "")),
+                                "submission_id": submission_id,
+                                "media_index": media_index,
+                                "thumbnail_file_id": thumbnail_id,
+                                "thumbnail_mime_type": preview_mime,
+                            })
+                        media_changed = True
+                    challenge_changed = challenge_changed or media_changed
+                if has_more:
+                    break
+            if challenge_changed:
+                await _persist_submissions(challenge, submissions)
+                changed_state = True
+            if has_more:
+                break
+        if changed_state:
+            await write_app_state(state_message_id, state)
+    return {
+        "processed": processed,
+        "generated": generated,
+        "reused": reused,
+        "skipped": skipped,
+        "next_offset": next_offset,
+        "has_more": has_more,
+    }
+
+@app.get("/api/v1/admin/dashboard", tags=["admin"])
+async def admin_dashboard(
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        return {
+            "members": [
+                {"user_id": member, "balance": int(state.get("balances", {}).get(member, 0))}
+                for member in member_ids()
+            ],
+            "challenges": [
+                {**challenge, "submissions": await _load_submissions(challenge)}
+                for challenge in state.get("challenges", [])
+            ],
+            "ledger": state.get("ledger", [])[-30:],
+        }
+
+
+@app.delete("/api/v1/admin/challenges/{challenge_id}", tags=["admin"])
+async def admin_delete_challenge(
+    challenge_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        media_message_ids = [
+            message_id
+            for submission in await _load_submissions(challenge)
+            for message_id in submission.get("storage_message_ids", [])
+        ]
+        state["challenges"] = [item for item in state.get("challenges", []) if item.get("id") != challenge_id]
+        await write_app_state(state_message_id, state)
+    deleted_media = 0
+    for message_id in media_message_ids:
+        try:
+            await telegram_call("deleteMessage", data={"chat_id": STORAGE_CHAT_ID, "message_id": message_id})
+            deleted_media += 1
+        except Exception as exc:
+            print(f"Admin media cleanup failed: {type(exc).__name__}")
+    return {"deleted": True, "media_deleted": deleted_media}
+
+
+@app.delete("/api/v1/admin/challenges/{challenge_id}/submissions/{submission_id}", tags=["admin"])
+async def admin_delete_submission(
+    challenge_id: str,
+    submission_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        submissions = await _load_submissions(challenge)
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Submission not found.")
+        media_message_ids = list(submission.get("storage_message_ids", []))
+        remaining = [item for item in submissions if item.get("id") != submission_id]
+        await _persist_submissions(challenge, remaining)
+        if not remaining and challenge.get("status") in {"awaiting_review", "completed"}:
+            challenge["status"] = "active"
+        await write_app_state(state_message_id, state)
+    deleted_media = 0
+    for message_id in media_message_ids:
+        try:
+            await telegram_call("deleteMessage", data={"chat_id": STORAGE_CHAT_ID, "message_id": message_id})
+            deleted_media += 1
+        except Exception as exc:
+            print(f"Admin media cleanup failed: {type(exc).__name__}")
+    return {"deleted": True, "media_deleted": deleted_media}
+
+
+@app.post("/api/v1/admin/points", tags=["admin"])
+async def admin_adjust_points(
+    payload: dict[str, Any] = Body(...),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    require_admin(user)
+    target = str(payload.get("user_id", ""))
+    if target not in ALLOWED_USERS:
+        raise HTTPException(status_code=400, detail="Choose one of the two invited accounts.")
+    reason = str(payload.get("reason", "Admin adjustment")).strip() or "Admin adjustment"
+    if len(reason) > 90:
+        raise HTTPException(status_code=400, detail="Reason must be 90 characters or fewer.")
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        balances = state.setdefault("balances", {})
+        if "balance" in payload:
+            desired = int(payload["balance"])
+            if desired < 0:
+                raise HTTPException(status_code=400, detail="Balance cannot be negative.")
+            delta = desired - int(balances.get(target, 0))
+        else:
+            delta = int(payload.get("delta", 0))
+        if delta == 0:
+            raise HTTPException(status_code=400, detail="Enter a non-zero adjustment or a different target balance.")
+        if int(balances.get(target, 0)) + delta < 0:
+            raise HTTPException(status_code=400, detail="Adjustment would make the balance negative.")
+        _ledger(state, target, delta, f"Admin: {reason}")
+        await write_app_state(state_message_id, state)
+        balance = int(state.get("balances", {}).get(target, 0))
+    return {"user_id": target, "balance": balance, "delta": delta}
+
+
+@app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}/thumbnail", tags=["gallery"])
+async def get_gallery_media_thumbnail(
+    challenge_id: str,
+    submission_id: str,
+    media_index: int,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> Response:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        submissions = await _load_submissions(challenge)
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Submission not found.")
+        media = _submission_media(submission)
+        if media_index < 0 or media_index >= len(media):
+            raise HTTPException(status_code=404, detail="Media not found.")
+        item = media[media_index]
+        thumbnail_file_id = item.get("thumbnail_file_id")
+        thumbnail_mime_type = item.get(
+            "thumbnail_mime_type",
+            "image/webp" if item.get("thumbnail_size") else "image/jpeg",
+        )
+        if not thumbnail_file_id:
+            raise HTTPException(status_code=404, detail="Thumbnail not available.")
+    content = await _download_telegram_file(str(thumbnail_file_id))
+    return Response(content=content, media_type=thumbnail_mime_type, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/media/{media_index}", tags=["gallery"])
+async def get_gallery_media(
+    challenge_id: str,
+    submission_id: str,
+    media_index: int,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> Response:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge:
+            raise HTTPException(status_code=404, detail="Challenge not found.")
+        submissions = await _load_submissions(challenge) if challenge else []
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
+        if not submission:
+            raise HTTPException(status_code=404, detail="Submission not found.")
+        media = _submission_media(submission)
+        if media_index < 0 or media_index >= len(media):
+            raise HTTPException(status_code=404, detail="Media not found.")
+        item = media[media_index]
+        if not item.get("file_id") and not item.get("chunks"):
+            raise HTTPException(status_code=404, detail="Media not found.")
+        media_type = item.get("media_type", "application/octet-stream")
+    content = await _download_stored_record(item)
+    content_type = item.get("mime_type") or {
+        "photo": "image/jpeg", "video": "video/mp4", "voice": "audio/ogg",
+        "audio": "audio/mpeg", "video_note": "video/mp4",
+    }.get(media_type, "application/octet-stream")
+    return Response(content=content, media_type=content_type, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/v1/gallery/{challenge_id}/submissions/{submission_id}/review", tags=["gallery"])
+async def review_gallery_submission(
+    challenge_id: str,
+    submission_id: str,
+    payload: dict[str, Any] = Body(...),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    actor = str(user["id"])
+    action = str(payload.get("action", "")).lower()
+    if action not in {"approve", "revise"}:
+        raise HTTPException(status_code=400, detail="Choose approve or revise.")
+    notification: tuple[str, str] | None = None
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        submissions = await _load_submissions(challenge) if challenge else []
+        submission = next((item for item in submissions if item.get("id") == submission_id), None)
+        if not challenge or not submission:
+            raise HTTPException(status_code=404, detail="Challenge submission not found.")
+        expected = str(challenge.get("reviewers", {}).get(submission.get("user_id"), challenge.get("reviewer_id", "")))
+        if actor != expected:
+            raise HTTPException(status_code=403, detail="Only the assigned reviewer can review this submission.")
+        if submission.get("status") != "awaiting_review":
+            raise HTTPException(status_code=409, detail="This submission is no longer awaiting review.")
+        if action == "approve":
+            submission["status"] = "approved"
+            submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            _ledger(state, str(submission["user_id"]), int(challenge["reward"]), f"Completed {challenge['title']}")
+            if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
+                approved = {s.get("user_id") for s in submissions if s.get("status") == "approved"}
+                challenge["status"] = "completed" if all(t in approved for t in challenge["targets"]) else "active"
+            else:
+                challenge["status"] = "completed"
+            message = f"Your submission for “{challenge['title']}” was approved. +{challenge['reward']} points."
+        else:
+            submission["status"] = "needs_revision"
+            challenge["status"] = "active"
+            message = f"A revision was requested for “{challenge['title']}”. Open OurWorld to submit an updated version."
+        notification = (str(submission["user_id"]), message)
+        await _persist_submissions(challenge, submissions)
+        await write_app_state(state_message_id, state)
+    if notification:
+        await telegram_call("sendMessage", data={
+            "chat_id": notification[0], "text": notification[1],
+            "reply_markup": json.dumps(_webapp_button("Open gallery", WEBAPP_URL)) if WEBAPP_URL.startswith("https://") else None,
+        })
+    return {"ok": True, "status": action + "d" if action == "approve" else "needs_revision"}
+
+
+@app.get("/api/v1/challenges/{challenge_id}", tags=["challenges"])
+async def get_challenge_for_submission(
+    challenge_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    user_id = str(user["id"])
+    async with STATE_LOCK:
+        _, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge or user_id not in challenge.get("targets", []):
+            raise HTTPException(status_code=404, detail="Challenge not found for this account.")
+        if challenge.get("status") in {"completed", "declined", "withdrawn"}:
+            raise HTTPException(status_code=409, detail="This challenge is already closed.")
+        submissions = await _load_submissions(challenge)
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in submissions):
+            raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
+        return {key: challenge.get(key) for key in ("id", "title", "prompt", "reward", "level", "status")}
+
+
+@app.post("/api/v1/challenges/{challenge_id}/submit", tags=["challenges"])
+async def submit_challenge_media(
+    challenge_id: str,
+    files: list[UploadFile] = File(...),
+    thumbnail_files: list[UploadFile] = File(default=[]),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    user_id = str(user["id"])
+    if not STORAGE_CHAT_ID:
+        raise HTTPException(status_code=503, detail="OurWorld Files is not configured.")
+    if not files or len(files) > 10:
+        raise HTTPException(status_code=400, detail="Select between 1 and 10 media files.")
+    uploads: list[tuple[str, str, str, bytes]] = []
+    total_size = 0
+    for upload in files:
+        content = await upload.read(MAX_UPLOAD_BYTES + 1)
+        if not content or len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Each file must be between 1 byte and 50 MB.")
+        total_size += len(content)
+        if total_size > MAX_TOTAL_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="The combined upload must be 80 MB or less.")
+        mime_type = upload.content_type or "application/octet-stream"
+        if mime_type.startswith("image/"):
+            media_type = "photo"
+        elif mime_type.startswith("video/"):
+            media_type = "video"
+        elif mime_type.startswith("audio/"):
+            media_type = "audio"
+        else:
+            media_type = "document"
+        filename = (upload.filename or "challenge-upload").replace("/", "_")[:180]
+        uploads.append((media_type, filename, mime_type, content))
+    async with STATE_LOCK:
+        state_message_id, state = await read_app_state()
+        challenge = next((item for item in state.get("challenges", []) if item.get("id") == challenge_id), None)
+        if not challenge or user_id not in challenge.get("targets", []):
+            raise HTTPException(status_code=404, detail="Challenge not found for this account.")
+        if challenge.get("status") in {"completed", "declined", "withdrawn"}:
+            raise HTTPException(status_code=409, detail="This challenge is already closed.")
+        existing_submissions = await _load_submissions(challenge)
+        if any(s.get("user_id") == user_id and s.get("status") == "awaiting_review" for s in existing_submissions):
+            raise HTTPException(status_code=409, detail="Your submission is already waiting for review.")
+        stored_messages = []
+        thumbnail_by_index: dict[int, bytes] = {}
+        for thumbnail_upload in thumbnail_files:
+            try:
+                thumbnail_index = int((thumbnail_upload.filename or "").removeprefix("preview-").removesuffix(".webp"))
+            except ValueError:
+                continue
+            if 0 <= thumbnail_index < len(uploads):
+                preview_bytes = await thumbnail_upload.read(32 * 1024 + 1)
+                if preview_bytes and len(preview_bytes) <= 32 * 1024:
+                    thumbnail_by_index[thumbnail_index] = preview_bytes
+        for index, (media_type, filename, mime_type, content) in enumerate(uploads):
+            stored = await _store_upload_record(filename, mime_type, content, media_type,
+                f"OurWorld challenge · {challenge['title']} · {user_id}")
+            preview_bytes = thumbnail_by_index.get(index)
+            if preview_bytes:
+                try:
+                    stored["thumbnail_file_id"] = await _store_thumbnail(preview_bytes,
+                        f"OurWorld preview · {challenge['title']} · {user_id}")
+                    stored["thumbnail_mime_type"] = "image/webp"
+                    stored["thumbnail_size"] = len(preview_bytes)
+                except Exception as exc:
+                    # A preview failure must never turn a successful media upload into a failed submission.
+                    print(f"Gallery thumbnail storage failed: {type(exc).__name__}")
+            stored_messages.append(stored)
+        submission_id = uuid4().hex[:8]
+        submission = {
+            "id": submission_id, "user_id": user_id,
+            "storage_message_ids": [message_id for item in stored_messages for message_id in ([item["message_id"]] if item.get("message_id") else [part["message_id"] for part in item.get("chunks", [])])],
+            "media": stored_messages,
+            "status": "awaiting_review",
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        existing_submissions.append(submission)
+        new_previews = [{"id": uuid4().hex[:12], "user_id": user_id,
+                         "submission_id": submission_id, "media_index": index,
+                         "thumbnail_file_id": item["thumbnail_file_id"],
+                         "thumbnail_mime_type": item.get("thumbnail_mime_type", "image/webp")}
+            for index, item in enumerate(stored_messages) if item.get("thumbnail_file_id")]
+        if new_previews:
+            # Keep the complete preview index; the gallery displays every submission.
+            challenge["gallery_previews"] = challenge.get("gallery_previews", []) + new_previews
+        reviewer = str(challenge.get("reviewers", {}).get(user_id, challenge.get("reviewer_id", "")))
+        if reviewer == user_id:
+            submission["status"] = "approved"
+            submission["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            _ledger(state, user_id, int(challenge["reward"]), f"Completed {challenge['title']}")
+            if challenge.get("kind") == "system" and len(challenge.get("targets", [])) == 2:
+                accounted = set(challenge.get("declined", []))
+                accounted.update(s.get("user_id") for s in challenge.get("submissions", []) if s.get("status") == "approved")
+                challenge["status"] = "completed" if all(t in accounted for t in challenge["targets"]) else "active"
+            else:
+                challenge["status"] = "completed"
+        else:
+            challenge["status"] = "awaiting_review"
+        await _persist_submissions(challenge, existing_submissions)
+        await write_app_state(state_message_id, state)
+    if reviewer and reviewer != user_id:
+        try:
+            await _notify_reviewer(challenge, submission, reviewer)
+        except Exception as exc:
+            print(f"Challenge reviewer notification failed: {type(exc).__name__}")
+    return {
+        "submitted": True,
+        "status": submission["status"],
+        "message": (
+            f"Submission saved ({len(stored_messages)} files). Points awarded."
+            if submission["status"] == "approved"
+            else f"Submission sent to your partner for review ({len(stored_messages)} files)."
+        ),
+    }
+
+
+@app.post("/api/v1/files", tags=["files"])
+async def upload_file(
+    file: UploadFile = File(...),
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, Any]:
+    user = await require_member(init_data)
+    if not STORAGE_CHAT_ID or not STATE_CHAT_ID:
+        raise HTTPException(status_code=503, detail="Telegram storage channels are not configured.")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files must be between 1 byte and 50 MB.")
+    filename = (file.filename or "upload.bin").replace("/", "_")[:180]
+    mime_type = file.content_type or "application/octet-stream"
+    stored = await _store_upload_record(filename, mime_type, content, "document", f"OurWorld file · {filename}")
+    async with STATE_LOCK:
+        message_id, state = await read_app_state()
+        records = state.get("files", [])
+        record = {
+            "id": str(uuid4()), "name": filename, "size": len(content),
+            "mime_type": mime_type, "file_id": stored.get("file_id"),
+            "chunks": stored.get("chunks"), "storage_message_id": stored.get("message_id"),
+            "uploaded_by": str(user["id"]), "created_at": datetime.now(timezone.utc).isoformat(),
+            "deleted": False,
+        }
+        records.append(record)
+        state["files"] = records
+        await write_app_state(message_id, state)
+    return {key: value for key, value in record.items() if key not in {"file_id", "chunks"}}
+
+
+@app.get("/api/v1/files", tags=["files"])
+async def list_files(init_data: str = Header(default="", alias="X-Telegram-Init-Data")) -> dict[str, Any]:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        _, records = await read_file_index()
+        visible_records = [item for item in records if not item.get("deleted")]
+    return {"files": [{key: value for key, value in item.items() if key not in {"file_id", "chunks"}}
+                      for item in visible_records]}
+
+
+@app.delete("/api/v1/files/{file_id}", tags=["files"])
+async def soft_delete_file(
+    file_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> dict[str, bool]:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        message_id, records = await read_file_index()
+        found = False
+        for item in records:
+            if item.get("id") == file_id:
+                item["deleted"] = True
+                found = True
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="File not found.")
+        await write_file_index(message_id, records)
+    return {"deleted": True}
+
+
+@app.get("/api/v1/files/{file_id}/download", tags=["files"])
+async def download_file(
+    file_id: str,
+    init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
+) -> Response:
+    await require_member(init_data)
+    async with STATE_LOCK:
+        _, records = await read_file_index()
+        record = next((item for item in records if item.get("id") == file_id and not item.get("deleted")), None)
+    if not record or (not record.get("file_id") and not record.get("chunks")):
+        raise HTTPException(status_code=404, detail="File not found.")
+    content = await _download_stored_record(record)
+    return Response(
+        content=content,
+        media_type=record.get("mime_type") or "application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{record["name"]}"'},
+    )
 async def backfill_gallery_previews(
     payload: dict[str, Any] = Body(default={}),
     init_data: str = Header(default="", alias="X-Telegram-Init-Data"),
