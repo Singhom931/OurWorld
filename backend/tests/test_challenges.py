@@ -113,6 +113,59 @@ def test_custom_challenge_flow_charges_150_percent(monkeypatch):
     assert not state["drafts"]
 
 
+def test_gallery_index_returns_metadata_without_loading_archives(monkeypatch):
+    state = {"challenges": [
+        {"id": "challenge1", "title": "Test", "targets": ["101"], "submission_count": 3,
+         "submission_manifest_file_id": "archive-not-read"},
+    ]}
+
+    async def read_state():
+        return 1, state
+
+    async def fail_if_archive_is_read(_challenge):
+        raise AssertionError("Gallery index must not load submission archives.")
+
+    async def run():
+        return await main.get_gallery("signed-init-data")
+
+    monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "_load_submissions", fail_if_archive_is_read)
+
+    payload = asyncio.run(run())
+    assert payload["gallery"][0]["submission_count"] == 3
+    assert payload["gallery"][0]["submissions"] == []
+
+
+def test_gallery_challenge_loads_only_requested_archive(monkeypatch):
+    state = {"challenges": [
+        {"id": "wanted", "title": "Wanted", "targets": ["101"], "submission_count": 1},
+        {"id": "not-wanted", "title": "Other", "targets": ["101"], "submission_manifest_file_id": "untouched"},
+    ]}
+    requested = []
+
+    async def read_state():
+        return 1, state
+
+    async def load_submissions(challenge):
+        requested.append(challenge["id"])
+        return [{
+            "id": "submission1", "user_id": "101", "status": "approved",
+            "media": [{"file_id": "media1", "media_type": "photo", "thumbnail_file_id": "thumb1"}],
+        }]
+
+    async def run():
+        return await main.get_gallery_challenge("wanted", "signed-init-data")
+
+    monkeypatch.setattr(main, "require_member", lambda _data: asyncio.sleep(0, result={"id": 101}))
+    monkeypatch.setattr(main, "read_app_state", read_state)
+    monkeypatch.setattr(main, "_load_submissions", load_submissions)
+
+    payload = asyncio.run(run())
+    assert requested == ["wanted"]
+    assert payload["submissions"][0]["media"][0]["has_thumbnail"] is True
+
+
 def test_challenge_list_does_not_load_submission_archives(monkeypatch):
     state = {"challenges": [
         {
