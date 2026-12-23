@@ -553,7 +553,7 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
                 "sendDocument",
                 data={"chat_id": STORAGE_CHAT_ID, "caption": caption + " · part " + str(index) + "/" + str(len(parts))},
                 files={"document": (part_name, part, "application/octet-stream")},
-                timeout=120,
+                timeout=httpx.Timeout(connect=30, read=180, write=600, pool=30),
             )
             document = result.get("document") or {}
             if not document.get("file_id"):
@@ -572,7 +572,8 @@ async def _store_upload_record(filename: str, mime_type: str, content: bytes,
         method, field = "sendDocument", "document"
     result = await telegram_call(
         method, data={"chat_id": STORAGE_CHAT_ID, "caption": caption},
-        files={field: (filename, content, mime_type)},\n        timeout=httpx.Timeout(connect=30, read=180, write=600, pool=30),
+        files={field: (filename, content, mime_type)},
+        timeout=httpx.Timeout(connect=30, read=180, write=600, pool=30),
     )
     telegram_media = result.get(field)
     if field == "photo" and isinstance(telegram_media, list) and telegram_media:
