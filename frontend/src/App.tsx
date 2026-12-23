@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { optimizeImageUpload, optimizeVideoUpload } from "./mediaCompression";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
-type MediaRef = { index: number; media_type: string; filename: string };
+type MediaRef = { index: number; media_type: string; filename: string; has_thumbnail?: boolean };
 type Submission = {
   id: string;
   user_id: string;
@@ -109,6 +109,7 @@ export default function App() {
   const [galleryMessage, setGalleryMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [mediaUrls, setMediaUrls] = useState<MediaUrls>({});
+  const [thumbnailUrls, setThumbnailUrls] = useState<MediaUrls>({});
   const [challenge, setChallenge] = useState<Pick<Challenge, "id" | "title" | "prompt" | "reward" | "level" | "status"> | null>(null);
   const [challengeMessage, setChallengeMessage] = useState("");
   const [challengeBusy, setChallengeBusy] = useState(false);
@@ -200,6 +201,31 @@ export default function App() {
   useEffect(() => {
     if (tab === "gallery" && !challengeId && !submissionId) void loadGallery();
   }, [tab, initData]);
+
+  useEffect(() => {
+    if (tab !== "gallery" || !initData || !API_BASE || !sharedGallery.length) return;
+    let cancelled = false;
+    const jobs = sharedGallery.flatMap((item) => item.submissions.flatMap((submission) =>
+      submission.media.filter((media) => media.has_thumbnail).map(async (media) => {
+        const key = mediaKey(item.id, submission.id, media.index);
+        if (thumbnailUrls[key]) return [key, thumbnailUrls[key]] as const;
+        const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index + "/thumbnail";
+        try {
+          const response = await fetch(url, { headers: { "X-Telegram-Init-Data": initData } });
+          if (!response.ok) return [key, ""] as const;
+          return [key, URL.createObjectURL(await response.blob())] as const;
+        } catch { return [key, ""] as const; }
+      })
+    ));
+    Promise.all(jobs).then((entries) => {
+      if (cancelled) {
+        entries.forEach((entry) => { if (entry[1] && !thumbnailUrls[entry[0]]) URL.revokeObjectURL(entry[1]); });
+        return;
+      }
+      setThumbnailUrls((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => entry[1])) }));
+    });
+    return () => { cancelled = true; };
+  }, [sharedGallery, initData, tab]);
 
   useEffect(() => {
     if (!challengeId || submissionId || !initData || !API_BASE) return;
@@ -380,15 +406,19 @@ export default function App() {
           <div className="submission-heading"><div><p className="eyebrow">{item.title}</p><h2>{submission.user_id === userId ? "Your submission" : "Partner submission"}</h2></div><span className={"status status-" + submission.status}>{niceStatus(submission.status)}</span></div>
           <div className="media-grid">
             {submission.media.map((media) => {
-              const url = mediaUrls[mediaKey(item.id, submission.id, media.index)];
+              const key = mediaKey(item.id, submission.id, media.index);
+              const url = mediaUrls[key];
+              const thumbnailUrl = thumbnailUrls[key];
+              const isVideo = media.media_type === "video" || media.media_type === "video_note";
               return <div className="media-tile" key={media.index}>
-                {!url ? <button className="media-load-button" type="button" onClick={() => void loadMedia(item, submission, media)}>
-                  <span className="media-load-icon">{media.media_type === "video" || media.media_type === "video_note" ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>
-                  <span>{media.media_type === "video" || media.media_type === "video_note" ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>
-                  <small>{media.filename || media.media_type}</small>
+                {!url ? <button className={thumbnailUrl ? "media-thumb" : "media-load-button"} type="button" onClick={() => void loadMedia(item, submission, media)}>
+                  {thumbnailUrl ? <img src={thumbnailUrl} alt={media.filename || "Media thumbnail"} /> : <span className="media-load-icon">{isVideo ? "▶" : media.media_type === "photo" ? "▧" : "↓"}</span>}
+                  {isVideo && <span className="media-play-overlay">▶</span>}
+                  {!thumbnailUrl && <span>{isVideo ? "Load video" : media.media_type === "photo" ? "Load photo" : "Load file"}</span>}
+                  {!thumbnailUrl && <small>{media.filename || media.media_type}</small>}
                 </button> :
                   media.media_type === "photo" ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename || "Challenge submission"} /></a> :
-                  media.media_type === "video" || media.media_type === "video_note" ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
+                  isVideo ? <VideoMedia src={url} filename={media.filename || "Submitted video"} /> :
                   media.media_type === "voice" || media.media_type === "audio" ? <audio src={url} controls /> :
                   <a className="file-link" href={url} target="_blank" rel="noreferrer">{media.filename || "Open submitted file"}</a>}
               </div>;
