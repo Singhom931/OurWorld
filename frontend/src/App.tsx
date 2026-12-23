@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { optimizeImageUpload, optimizeVideoUpload } from "./mediaCompression";
 
+import { createMediaThumbnail } from "./galleryThumbnail";
+
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 type MediaRef = { index: number; media_type: string; filename: string; has_thumbnail?: boolean };
 type Submission = {
@@ -26,6 +28,7 @@ type Challenge = {
   created_at?: string;
   submissions: Submission[];
   submission_count?: number;
+  gallery_previews?: { id: string; user_id: string }[];
 };
 type ChallengeCard = Omit<Challenge, "submissions"> & { submission_count: number; own_pending: boolean };
 type GalleryPayload = { challenges: Challenge[]; gallery?: Challenge[] };
@@ -113,6 +116,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [mediaUrls, setMediaUrls] = useState<MediaUrls>({});
   const [thumbnailUrls, setThumbnailUrls] = useState<MediaUrls>({});
+  const [previewUrls, setPreviewUrls] = useState<MediaUrls>({});
   const [challenge, setChallenge] = useState<Pick<Challenge, "id" | "title" | "prompt" | "reward" | "level" | "status"> | null>(null);
   const [challengeMessage, setChallengeMessage] = useState("");
   const [challengeBusy, setChallengeBusy] = useState(false);
@@ -226,24 +230,18 @@ export default function App() {
   useEffect(() => {
     if (tab !== "gallery" || !initData || !API_BASE || !sharedGallery.length) return;
     let cancelled = false;
-    const jobs = sharedGallery.flatMap((item) => item.submissions.flatMap((submission) =>
-      submission.media.filter((media) => media.has_thumbnail).map(async (media) => {
-        const key = mediaKey(item.id, submission.id, media.index);
-        if (thumbnailUrls[key]) return [key, thumbnailUrls[key]] as const;
-        const url = API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/submissions/" + encodeURIComponent(submission.id) + "/media/" + media.index + "/thumbnail";
-        try {
-          const response = await fetch(url, { headers: { "X-Telegram-Init-Data": initData } });
-          if (!response.ok) return [key, ""] as const;
-          return [key, URL.createObjectURL(await response.blob())] as const;
-        } catch { return [key, ""] as const; }
-      })
-    ));
-    Promise.all(jobs).then((entries) => {
-      if (cancelled) {
-        entries.forEach((entry) => { if (entry[1] && !thumbnailUrls[entry[0]]) URL.revokeObjectURL(entry[1]); });
-        return;
-      }
-      setThumbnailUrls((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => entry[1])) }));
+    const jobs = sharedGallery.flatMap((item) => (item.gallery_previews || []).map(async (preview) => {
+      const key = item.id + ":" + preview.id;
+      if (previewUrls[key]) return [key, previewUrls[key]] as const;
+      try {
+        const response = await fetch(API_BASE + "/api/v1/gallery/" + encodeURIComponent(item.id) + "/preview/" + encodeURIComponent(preview.id), { headers: { "X-Telegram-Init-Data": initData } });
+        if (!response.ok) return [key, ""] as const;
+        return [key, URL.createObjectURL(await response.blob())] as const;
+      } catch { return [key, ""] as const; }
+    }));
+    Promise.all(jobs).then((results) => {
+      if (cancelled) { results.forEach(([key, url]) => { if (url && !previewUrls[key]) URL.revokeObjectURL(url); }); return; }
+      setPreviewUrls((current) => ({ ...current, ...Object.fromEntries(results.filter(([, url]) => url)) }));
     });
     return () => { cancelled = true; };
   }, [sharedGallery, initData, tab]);
@@ -283,6 +281,10 @@ export default function App() {
       }
       const body = new FormData();
       prepared.forEach((file) => body.append("files", file));
+      for (let index = 0; index < prepared.length; index += 1) {
+        const thumbnail = await createMediaThumbnail(prepared[index]);
+        if (thumbnail) body.append("thumbnail_files", thumbnail, "preview-" + index + ".webp");
+      }
       setChallengeMessage("Uploading media securely to your private gallery…");
       const response = await fetch(API_BASE + "/api/v1/challenges/" + encodeURIComponent(challengeId) + "/submit", {
         method: "POST", headers: { "X-Telegram-Init-Data": initData }, body,
@@ -427,10 +429,19 @@ export default function App() {
           <div className="gallery-challenge-heading">
             <div><p className="eyebrow">{item.kind || "Challenge"} · {niceStatus(item.status)}</p><h2>{item.title}</h2>
               <p className="muted small">{item.submission_count || 0} submission(s)</p></div>
-            <button className="secondary-button" disabled={galleryLoadingId === item.id}
-              onClick={() => expanded ? setExpandedGalleryId("") : void loadGalleryChallenge(item.id)}>
-              {galleryLoadingId === item.id ? "Loading…" : expanded ? "Hide submissions" : "View submissions"}
-            </button>
+            <div className="gallery-preview-strip" aria-label="Recent submission thumbnails">
+              {(item.gallery_previews || []).map((preview) => {
+                const key = item.id + ":" + preview.id;
+                const previewUrl = previewUrls[key];
+                return <button className="gallery-preview-button" type="button" key={preview.id} disabled={galleryLoadingId === item.id}
+                  onClick={() => expanded ? setExpandedGalleryId("") : void loadGalleryChallenge(item.id)} aria-label="Open challenge submissions">
+                  {previewUrl ? <img src={previewUrl} alt="Submission thumbnail" loading="lazy" /> : <span className="gallery-preview-placeholder" />}
+                </button>;
+              })}
+              {!(item.gallery_previews || []).length && <span className="gallery-no-preview">No previews yet</span>}
+              {galleryLoadingId === item.id && <span className="gallery-no-preview">Loading…</span>}
+              {expanded && <button className="secondary-button" onClick={() => setExpandedGalleryId("")}>Hide submissions</button>}
+            </div>
           </div>
           {expanded && <>
             {!submissions.length && <p className="empty-state">No submissions for this challenge yet.</p>}
