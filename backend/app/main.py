@@ -1277,7 +1277,7 @@ async def submit_challenge_media(
             stored_messages.append(stored)
         submission = {
             "id": uuid4().hex[:8], "user_id": user_id,
-            "storage_message_ids": [item["message_id"] for item in stored_messages],
+            "storage_message_ids": [message_id for item in stored_messages for message_id in ([item["message_id"]] if item.get("message_id") else [part["message_id"] for part in item.get("chunks", [])])],
             "media": stored_messages,
             "status": "awaiting_review",
             "submitted_at": datetime.now(timezone.utc).isoformat(),
