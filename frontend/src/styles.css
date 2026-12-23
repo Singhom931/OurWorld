@@ -41,3 +41,11 @@
 .video-loading.large{z-index:2}
 .video-close{position:fixed;right:18px;top:16px;z-index:1002;width:40px;height:40px;border:1px solid #ffffff50;border-radius:50%;background:#242332;color:#fff;font-size:18px;cursor:pointer}
 @media(max-width:560px){.video-player>video{height:150px}.video-lightbox{padding:10px}.video-lightbox-content{width:100%;height:78vh}.video-lightbox-content video{max-height:78vh}}
+
+
+/* Gallery items stay unloaded until the participant opens them. */
+.media-load-button{width:100%;min-height:132px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:12px;border:1px solid #ffffff12;border-radius:10px;background:#151622;color:#d9d1ff;cursor:pointer}
+.media-load-button:hover{background:#242139;border-color:#9d8aff66}
+.media-load-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:#7462c833;color:#c8baff;font-size:20px}
+.media-load-button small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#89849b;font-size:9px}
+@media(max-width:560px){.media-load-button{min-height:112px}}
